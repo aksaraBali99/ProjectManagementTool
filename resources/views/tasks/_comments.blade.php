@@ -278,6 +278,24 @@
 
         // SOL-0022: session-expiry.js (window.solavaSession), from app.js,
         // a deferred module that may not have run yet.
+        // SOL-0022: Post, Reply and Save run `send` only once no link is
+        // still resolving in `editor` ("Resolving link…" in its text), so
+        // the chip is sent, never the placeholder. The button is disabled
+        // while it waits (at most the link fetch's 15-second timeout).
+        // Dropped if the editor was closed meanwhile (Cancel).
+        function sendWhenIdle(editor, button, send) {
+            if (! editor.isBusy()) {
+                send();
+                return;
+            }
+            button.disabled = true;
+            editor.whenIdle().then(function () {
+                if (editor.editor.isDestroyed) return;
+                button.disabled = false;
+                send();
+            });
+        }
+
         // Resolves undefined if app.js never ran (e.g. a failed asset);
         // callers treat that like storage being unavailable.
         function withSession() {
@@ -676,6 +694,13 @@
 
             const replyBtn = postWrap.querySelector('.post-reply-btn');
             replyBtn.addEventListener('click', function () {
+                if (! editor || editor.isEmpty() || replyBtn.disabled) return;
+                // SOL-0022: a link still resolving is sent as its chip, not
+                // its "Resolving link…" text (see sendWhenIdle()).
+                sendWhenIdle(editor, replyBtn, sendReply);
+            });
+
+            function sendReply() {
                 if (! editor || editor.isEmpty()) return;
 
                 errorEl.style.display = 'none';
@@ -685,6 +710,9 @@
                     parent_comment_id: Number(clickedCard.dataset.commentId),
                 };
 
+                // Disabled while it's sent, so a second click or
+                // Ctrl/Cmd+Enter can't post the same reply twice.
+                replyBtn.disabled = true;
                 requestOrThrow('/tasks/' + taskId + '/comments', 'POST', payload, 'Failed to post reply.')
                     .then(function (response) {
                         return response.json();
@@ -695,12 +723,14 @@
                     })
                     .catch(function (error) {
                         if (error.sessionExpired) {
-                            keepCommentAndSignIn(Object.assign({ action: 'reply' }, payload), errorEl, [replyBtn, postWrap.querySelector('.cancel-reply-btn')]);
+                            keepCommentAndSignIn(Object.assign({ action: 'reply' }, payload), errorEl, [replyBtn, postWrap.querySelector('.cancel-reply-btn')])
+                                .then(function (saved) { if (! saved) replyBtn.disabled = false; });
                             return;
                         }
+                        replyBtn.disabled = false;
                         showMessage(errorEl, error.message);
                     });
-            });
+            }
 
             editRoot.addEventListener('rte:submit', function () { postWrap.querySelector('.post-reply-btn').click(); });
         }
@@ -792,9 +822,17 @@
 
                     const saveBtn = controls.querySelector('.save-comment-btn');
                     saveBtn.addEventListener('click', function () {
+                        if (! editor || editor.isEmpty() || saveBtn.disabled) return;
+                        sendWhenIdle(editor, saveBtn, saveEdit);
+                    });
+
+                    function saveEdit() {
                         if (! editor || editor.isEmpty()) return;
 
                         const payload = { body: editor.getHTML(), mentioned_user_ids: editor.getMentionedUserIds() };
+                        // Disabled while it's sent, so a second click or
+                        // Ctrl/Cmd+Enter can't save it twice.
+                        saveBtn.disabled = true;
                         requestOrThrow('/comments/' + card.dataset.commentId, 'PUT', payload, 'Failed to save comment.')
                             .then(function (response) {
                                 return response.json();
@@ -804,12 +842,14 @@
                             })
                             .catch(function (error) {
                                 if (error.sessionExpired) {
-                                    keepCommentAndSignIn(Object.assign({ action: 'edit', comment_id: Number(card.dataset.commentId) }, payload), editMessage, [saveBtn, controls.querySelector('.cancel-comment-btn')]);
+                                    keepCommentAndSignIn(Object.assign({ action: 'edit', comment_id: Number(card.dataset.commentId) }, payload), editMessage, [saveBtn, controls.querySelector('.cancel-comment-btn')])
+                                        .then(function (saved) { if (! saved) saveBtn.disabled = false; });
                                     return;
                                 }
+                                saveBtn.disabled = false;
                                 alert(error.message);
                             });
-                    });
+                    }
                     editRoot.addEventListener('rte:submit', function () { saveBtn.click(); });
                 });
             }
@@ -865,33 +905,38 @@
         if (postBtn && editorRoot) {
         postBtn.addEventListener('click', function () {
             withEditor(editorRoot).then(function (editor) {
-                if (editor.isEmpty()) return;
-
-                errorEl.style.display = 'none';
-                postBtn.disabled = true;
-                const payload = { body: editor.getHTML(), mentioned_user_ids: editor.getMentionedUserIds() };
-                let signingIn = false;
-
-                requestOrThrow('/tasks/' + taskId + '/comments', 'POST', payload, 'Failed to post comment.')
-                    .then(function (response) {
-                        return response.json();
-                    })
-                    .then(function (data) {
-                        insertPostedComment(data.comment);
-                        editor.clear();
-                    })
-                    .catch(function (error) {
-                        if (error.sessionExpired) {
-                            return keepCommentAndSignIn(Object.assign({ action: 'create' }, payload), errorEl, [postBtn])
-                                .then(function (saved) { signingIn = saved; });
-                        }
-                        showMessage(errorEl, error.message);
-                    })
-                    .finally(function () {
-                        if (! signingIn) postBtn.disabled = false;
-                    });
+                if (editor.isEmpty() || postBtn.disabled) return;
+                sendWhenIdle(editor, postBtn, function () { postComment(editor); });
             });
         });
+
+        function postComment(editor) {
+            if (editor.isEmpty()) return;
+
+            errorEl.style.display = 'none';
+            postBtn.disabled = true;
+            const payload = { body: editor.getHTML(), mentioned_user_ids: editor.getMentionedUserIds() };
+            let signingIn = false;
+
+            requestOrThrow('/tasks/' + taskId + '/comments', 'POST', payload, 'Failed to post comment.')
+                .then(function (response) {
+                    return response.json();
+                })
+                .then(function (data) {
+                    insertPostedComment(data.comment);
+                    editor.clear();
+                })
+                .catch(function (error) {
+                    if (error.sessionExpired) {
+                        return keepCommentAndSignIn(Object.assign({ action: 'create' }, payload), errorEl, [postBtn])
+                            .then(function (saved) { signingIn = saved; });
+                    }
+                    showMessage(errorEl, error.message);
+                })
+                .finally(function () {
+                    if (! signingIn) postBtn.disabled = false;
+                });
+        }
 
         // Ctrl/Cmd+Enter inside the editor posts, same as clicking Post.
         editorRoot.addEventListener('rte:submit', function () { postBtn.click(); });

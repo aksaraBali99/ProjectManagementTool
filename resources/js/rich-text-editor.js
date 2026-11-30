@@ -242,13 +242,43 @@ function buildLinkBar(editor, linkPreview) {
 
     wrap.append(input, apply, remove, cancel, error);
 
-    function close() {
+    // The text selection when the box opened, put back by Escape/Cancel.
+    // Kept up to date while the box is open: the text can change under it
+    // (an earlier "Resolving link…" turning into a chip), and the old
+    // positions would then point at the wrong place.
+    let openedSelection = null;
+    editor.on('transaction', function ({ transaction }) {
+        if (! openedSelection || ! transaction.docChanged) return;
+        openedSelection = {
+            from: transaction.mapping.map(openedSelection.from),
+            to: transaction.mapping.map(openedSelection.to),
+        };
+    });
+
+    // SOL-0022: focus goes back to the text BEFORE the box is hidden.
+    // Hiding the box while its input has focus drops focus to <body>,
+    // and TipTap's focus() only finishes on the next animation frame
+    // (paused in a background tab), so for a moment focus has "left the
+    // editor" and onSettledBlur() could autosave mid-edit.
+    // editor.view.focus() is synchronous (the emoji picker's onPick does
+    // the same). Apply and Remove keep the selection their own commands
+    // produced; Escape and Cancel restore the one from open().
+    function close(restoreSelection) {
+        editor.view.focus();
+        if (restoreSelection && openedSelection) {
+            const size = editor.state.doc.content.size;
+            editor.commands.setTextSelection({
+                from: Math.min(openedSelection.from, size),
+                to: Math.min(openedSelection.to, size),
+            });
+        }
+        openedSelection = null;
         wrap.hidden = true;
         error.hidden = true;
-        editor.commands.focus();
     }
 
     function open() {
+        openedSelection = { from: editor.state.selection.from, to: editor.state.selection.to };
         const current = editor.getAttributes('link').href || '';
         input.value = current;
         remove.hidden = ! current;
@@ -303,14 +333,17 @@ function buildLinkBar(editor, linkPreview) {
         editor.chain().focus().extendMarkRange('link').unsetLink().run();
         close();
     });
-    cancel.addEventListener('click', close);
+    cancel.addEventListener('click', function () { close(true); });
     input.addEventListener('keydown', function (event) {
         if (event.key === 'Enter') {
             event.preventDefault();
             applyLink();
         } else if (event.key === 'Escape') {
+            // Closes only the link box: stopped here, so no listener
+            // further up (a page's own Escape) sees it too.
             event.preventDefault();
-            close();
+            event.stopPropagation();
+            close(true);
         }
     });
 
@@ -1437,6 +1470,19 @@ function buildLinkPreview(editor, root) {
         return null;
     }
 
+    // Links still being resolved: their placeholder tokens. The editor
+    // counts as busy while any are (see isBusy()/whenIdle()), so nothing
+    // saves while a "Resolving link…" placeholder is in the text.
+    const pending = new Set();
+    let idleWaiters = [];
+
+    function settleIdleWaiters() {
+        if (pending.size > 0 && ! editor.isDestroyed) return;
+        const waiters = idleWaiters;
+        idleWaiters = [];
+        waiters.forEach(function (resolve) { resolve(); });
+    }
+
     // Finds the CURRENT live position of a placeholder by its exact,
     // unique text — not a numeric position captured before the async
     // fetch — deliberately: the document can change elsewhere (the user
@@ -1447,12 +1493,18 @@ function buildLinkPreview(editor, root) {
     // meanwhile; if the placeholder text itself was edited/deleted in
     // that window, there's nothing safe left to replace, and the fetch
     // result is just dropped.
+    //
+    // Searched INSIDE text nodes (SOL-0022): inserted after other text on
+    // the same line (the link button with nothing selected), the
+    // placeholder merges into that text node, so it's never a node of
+    // its own. The token's random suffix keeps the match unique.
     function findPlaceholder(token) {
         let found = null;
         editor.state.doc.descendants(function (node, pos) {
             if (found) return false;
-            if (node.isText && node.text === token) {
-                found = { from: pos, to: pos + token.length };
+            if (node.isText) {
+                const index = node.text.indexOf(token);
+                if (index !== -1) found = { from: pos + index, to: pos + index + token.length };
 
                 return false;
             }
@@ -1464,6 +1516,9 @@ function buildLinkPreview(editor, root) {
     }
 
     function resolvePlaceholder(token, originalUrl, data) {
+        // Destroyed meanwhile (a comment's Cancel, a subtask's Escape):
+        // nothing to put it in.
+        if (editor.isDestroyed) return;
         const range = findPlaceholder(token);
         if (! range) return;
 
@@ -1473,12 +1528,11 @@ function buildLinkPreview(editor, root) {
                 attrs: { href: data.url, title: data.title, domain: data.domain },
             }).run();
         } else {
-            // The URL goes back in exactly as given — today's existing
-            // autolink (StarterKit's Link extension, autolink: true)
-            // turns it into a normal hyperlink the same way it always
-            // has, no different from any other URL typed or pasted
-            // mid-sentence.
-            editor.chain().insertContentAt(range, originalUrl).run();
+            // No chip (the server said so, which is always the answer
+            // for someone without manage_documents, or the fetch failed
+            // or timed out): a clickable link. Autolink only runs on
+            // typing, not on inserted content, so the mark is set here.
+            insertLinkedText(editor.chain(), range, originalUrl);
         }
     }
 
@@ -1493,17 +1547,14 @@ function buildLinkPreview(editor, root) {
     function resolveAndInsert(range, url) {
         const destination = target();
         if (! destination) {
-            editor.chain().focus().insertContentAt(range, {
-                type: 'text',
-                text: url,
-                marks: [{ type: 'link', attrs: { href: url } }],
-            }).run();
+            insertLinkedText(editor.chain().focus(), range, url);
 
             return;
         }
 
         const token = 'Resolving link… ' + Math.random().toString(36).slice(2);
         editor.chain().focus().insertContentAt(range, token).run();
+        pending.add(token);
 
         const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
         const body = new URLSearchParams(Object.assign({ url: url }, destination.fields));
@@ -1530,7 +1581,11 @@ function buildLinkPreview(editor, root) {
             .then(function (response) { return response.json().catch(function () { return { available: false }; }); })
             .then(function (data) { resolvePlaceholder(token, url, data); })
             .catch(function () { resolvePlaceholder(token, url, { available: false }); })
-            .finally(function () { clearTimeout(timeout); });
+            .finally(function () {
+                clearTimeout(timeout);
+                pending.delete(token);
+                settleIdleWaiters();
+            });
     }
 
     function handlePaste(view, event) {
@@ -1552,7 +1607,41 @@ function buildLinkPreview(editor, root) {
         handlePaste: handlePaste,
         resolveAndInsert: resolveAndInsert,
         isWired: function () { return target() !== null; },
+        isBusy: function () { return pending.size > 0; },
+        // Resolves once no link is resolving (each settles within the
+        // fetch's 15-second abort), or straight away when none is. Also
+        // resolves when the editor is destroyed (release()), so a waiter
+        // never hangs; callers check editor.isDestroyed after.
+        whenIdle: function () {
+            return new Promise(function (resolve) {
+                idleWaiters.push(resolve);
+                settleIdleWaiters();
+            });
+        },
+        release: function () {
+            pending.clear();
+            settleIdleWaiters();
+        },
     };
+}
+
+// Inserts a URL as a clickable link (a text node with a link mark) at
+// `range`, through `chain` (with or without focus()). The link button's
+// "not wired" path and the no-chip fallback both use it.
+//
+// The link mark carries on over text typed right at its end (the Link
+// extension makes it inclusive while autolink is on), so when the
+// cursor ends up there, the link is taken off what's typed next:
+// "https://… and more" links only the URL.
+function insertLinkedText(chain, range, url) {
+    chain
+        .insertContentAt(range, { type: 'text', text: url, marks: [{ type: 'link', attrs: { href: url } }] })
+        .command(function ({ tr, state }) {
+            const end = range.from + url.length;
+            if (tr.selection.empty && tr.selection.from === end) tr.removeStoredMark(state.schema.marks.link);
+            return true;
+        })
+        .run();
 }
 
 // Places a fixed-position popup just below a caret rectangle ({left, top,
@@ -2254,6 +2343,14 @@ export function createRichTextEditor(root) {
     // is the only current caller of onSettledBlur() below — a single
     // callback slot is enough, no consumer needs more than one.
     let settledBlurCallback = null;
+    // SOL-0022: a Ctrl/Cmd+Enter is waiting for a link to resolve.
+    let submitQueued = false;
+    // SOL-0022: a submit of this editor's form is held until a link
+    // resolves (holdingSubmit), and when it was sent (heldSubmitSentAt),
+    // so the settled-blur autosave doesn't submit the form a second time.
+    let holdingSubmit = false;
+    let heldSubmitter = null;
+    let heldSubmitSentAt = 0;
 
     // Trailing empty paragraphs (the editor keeps one after a final code
     // block, or after a block image, so the cursor can leave it) aren't
@@ -2368,7 +2465,16 @@ export function createRichTextEditor(root) {
                 if (mentions && mentions.handleKey(event)) return true;
 
                 if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-                    root.dispatchEvent(new CustomEvent('rte:submit', { bubbles: true }));
+                    // SOL-0022: after any link still resolving, so every
+                    // page's submit (Description, comments, subtasks)
+                    // sends the chip, never the "Resolving link…" text.
+                    // Pressed again while waiting: still one submit.
+                    if (submitQueued) return true;
+                    submitQueued = true;
+                    whenIdle().then(function () {
+                        submitQueued = false;
+                        if (! editor.isDestroyed) root.dispatchEvent(new CustomEvent('rte:submit', { bubbles: true }));
+                    });
                     return true;
                 }
 
@@ -2487,14 +2593,44 @@ export function createRichTextEditor(root) {
     // listener (registered once below) calls this on EVERY focus change
     // anywhere on the page, cheap enough to not matter, and is what
     // actually catches that transition too.
+    //
+    // SOL-0022: one check at a time — every focus change used to start
+    // its own timer, so one click away ran the callback 2–5 times. And
+    // if a link is still resolving when focus has left, the callback
+    // waits for it (whenIdle(), at most the fetch's 15-second abort),
+    // then runs only if focus is still outside: never with a "Resolving
+    // link…" placeholder in the text.
+    let settleTimer = null;
+    let waitingForLinks = false;
+
     function checkSettledBlur() {
         if (! settledBlurCallback && ! altEditButton) return;
 
-        setTimeout(function () {
-            if (! isBlurSettled()) return;
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(function () {
+            if (editor.isDestroyed || ! isBlurSettled()) return;
             if (altEditButton) altEditButton.element.hidden = true;
-            if (settledBlurCallback && ! anyUploadBusy()) settledBlurCallback();
+            if (! settledBlurCallback || anyUploadBusy()) return;
+            if (! linkPreview.isBusy()) {
+                settledBlurCallback();
+                return;
+            }
+            if (waitingForLinks) return;
+            waitingForLinks = true;
+            linkPreview.whenIdle().then(function () {
+                waitingForLinks = false;
+                if (editor.isDestroyed || ! settledBlurCallback || ! isBlurSettled() || anyUploadBusy()) return;
+                // The form's own submit (Save changes) was held for the
+                // same link and has just gone, or is about to: that
+                // already saves, so don't submit it again.
+                if (holdingSubmit || Date.now() - heldSubmitSentAt < 1000) return;
+                settledBlurCallback();
+            });
         }, 150);
+    }
+
+    function whenIdle() {
+        return linkPreview.whenIdle();
     }
 
     function onDocumentFocusOut() {
@@ -2590,8 +2726,35 @@ export function createRichTextEditor(root) {
     root.prepend(toolbar.element, linkBar.element, imageUpload.element, imageUpload.input, audioUpload.element, audioUpload.input, videoUpload.element, videoUpload.input, documentUpload.element, documentUpload.input, dropQueue.element);
     root.appendChild(content);
 
+    // SOL-0022: a submit while a link is resolving (Save changes, the
+    // Description's autosave, the Add Task page) waits for it, then goes
+    // ahead with the same button, so the placeholder is never saved.
+    // Capture phase, and the held-back submit is stopped outright: the
+    // page's own submit checks (date errors, the Add Task page's
+    // due-date confirm) then run once, on the real submit. Submitted
+    // again while held (a second click): still one submit, with the
+    // latest button.
     const form = root.closest('form');
-    if (form) form.addEventListener('submit', syncInput);
+    function holdSubmitWhileBusy(event) {
+        if (editor.isDestroyed || ! linkPreview.isBusy()) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (event.submitter) heldSubmitter = event.submitter;
+        if (holdingSubmit) return;
+        holdingSubmit = true;
+        whenIdle().then(function () {
+            const submitter = heldSubmitter;
+            holdingSubmit = false;
+            heldSubmitter = null;
+            if (editor.isDestroyed || ! form.isConnected) return;
+            heldSubmitSentAt = Date.now();
+            form.requestSubmit(submitter);
+        });
+    }
+    if (form) {
+        form.addEventListener('submit', holdSubmitWhileBusy, true);
+        form.addEventListener('submit', syncInput);
+    }
 
     syncInput();
     toolbar.refresh();
@@ -2622,7 +2785,21 @@ export function createRichTextEditor(root) {
         // form — Comments' new/edit boxes keep their existing explicit
         // Post/Save controls, untouched.
         onSettledBlur: function (callback) { settledBlurCallback = callback; },
+        // SOL-0022: a link is still being resolved ("Resolving link…" in
+        // the text). whenIdle() resolves once none is; a page's own
+        // Post/Save waits for it before reading getHTML().
+        isBusy: function () { return linkPreview.isBusy(); },
+        whenIdle: whenIdle,
         destroy: function () {
+            clearTimeout(settleTimer);
+            settledBlurCallback = null;
+            if (form) {
+                form.removeEventListener('submit', holdSubmitWhileBusy, true);
+                form.removeEventListener('submit', syncInput);
+            }
+            // Lets anything waiting on whenIdle() go; a late fetch result
+            // is dropped (resolvePlaceholder() checks isDestroyed).
+            linkPreview.release();
             if (mentions) mentions.close();
             emojiPicker.close();
             // Both are appended straight to document.body (task #4, alt
