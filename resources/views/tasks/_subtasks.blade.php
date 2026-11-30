@@ -263,61 +263,13 @@
             let editRoot = null;
             let initialHtml = '';
             let saving = false;
-            let waitingForLinks = false;
 
-            // A link chip shows "Resolving link… <token>" in the text while
-            // the server fetches the page (buildLinkPreview() in
-            // rich-text-editor.js), then swaps it for the chip, or for a
-            // plain link after at most 15 seconds. Closing the link bar
-            // briefly takes focus out of the editor, which counts as
-            // clicking away; saving then would store the placeholder and
-            // close the editor before the swap. So a save waits for every
-            // link to resolve, then goes ahead if focus has really left or
-            // Ctrl/Cmd+Enter was pressed; if the user is still typing, a
-            // later click-away saves.
-            const RESOLVING_LINK = 'Resolving link… ';
-            // Ctrl/Cmd+Enter was pressed while a link was resolving: save
-            // once it has, wherever focus is.
-            let submitWhenResolved = false;
-
-            // Has focus really left this editor? The emoji picker and the
-            // image alt-text box are added to <body>, not inside the
-            // editor, so they count as inside: the same list as the
-            // editor's own isBlurSettled() (rich-text-editor.js).
-            function focusIsOutside() {
-                const active = document.activeElement;
-                if (! active || active === document.body) return true;
-                if (editRoot && editRoot.contains(active)) return false;
-                return ! (active.closest && active.closest('.rte-emoji-picker, .rte-alt-edit-btn, .rte-alt-prompt'));
-            }
-
+            // A link being resolved ("Resolving link…" in the text) is
+            // waited for by the shared editor itself (rich-text-editor.js):
+            // its onSettledBlur() and Ctrl/Cmd+Enter (rte:submit) only fire
+            // once every link has turned into its chip or a clickable link.
             function currentHtml() {
                 return editor.isEmpty() ? '' : editor.getHTML();
-            }
-
-            // The editor swaps every placeholder within 15 seconds; 20 is
-            // only reached if the text itself contains the placeholder
-            // words, and then it saves as it is rather than waiting forever.
-            function saveOnceLinksResolve(submitted) {
-                if (submitted) submitWhenResolved = true;
-                if (waitingForLinks) return;
-                waitingForLinks = true;
-                const started = Date.now();
-                const timer = setInterval(function () {
-                    if (! editor) {
-                        clearInterval(timer);
-                        waitingForLinks = false;
-                        submitWhenResolved = false;
-                        return;
-                    }
-                    const timedOut = Date.now() - started >= 20000;
-                    if (currentHtml().includes(RESOLVING_LINK) && ! timedOut) return;
-                    clearInterval(timer);
-                    waitingForLinks = false;
-                    const submitted = submitWhenResolved;
-                    submitWhenResolved = false;
-                    if (submitted || focusIsOutside()) save(submitted, timedOut);
-                }, 250);
             }
 
             function close() {
@@ -328,15 +280,9 @@
                 viewRow.style.display = '';
             }
 
-            // submitted: from Ctrl/Cmd+Enter. ignoreResolving: the wait for
-            // links timed out (see saveOnceLinksResolve()).
-            function save(submitted, ignoreResolving) {
+            function save() {
                 if (! editor || saving) return;
                 const html = currentHtml();
-                if (html.includes(RESOLVING_LINK) && ! ignoreResolving) {
-                    saveOnceLinksResolve(submitted);
-                    return;
-                }
                 if (html === initialHtml) {
                     close();
                     return;
@@ -382,7 +328,7 @@
                 viewRow.insertAdjacentElement('afterend', editRoot);
 
                 const root = editRoot;
-                root.addEventListener('rte:submit', function () { save(true); });
+                root.addEventListener('rte:submit', save);
                 // Capture phase: TipTap's own Escape shortcut takes focus out
                 // of the editor and marks the key handled, so a normal
                 // listener never gets to cancel. Only an Escape typed in the
@@ -406,14 +352,8 @@
                     editor = created;
                     initialHtml = created.isEmpty() ? '' : created.getHTML();
                     created.focus();
-                    // onSettledBlur() also fires when the link bar closes
-                    // (Apply, Cancel or Escape), before the editor takes
-                    // focus back on the next frame. Look again a moment
-                    // later and save only if focus really stayed outside.
                     created.onSettledBlur(function () {
-                        setTimeout(function () {
-                            if (editRoot === root && focusIsOutside()) save(false);
-                        }, 150);
+                        if (editRoot === root) save();
                     });
                 });
             });
