@@ -710,6 +710,9 @@
                     parent_comment_id: Number(clickedCard.dataset.commentId),
                 };
 
+                // Disabled while it's sent, so a second click or
+                // Ctrl/Cmd+Enter can't post the same reply twice.
+                replyBtn.disabled = true;
                 requestOrThrow('/tasks/' + taskId + '/comments', 'POST', payload, 'Failed to post reply.')
                     .then(function (response) {
                         return response.json();
@@ -720,9 +723,11 @@
                     })
                     .catch(function (error) {
                         if (error.sessionExpired) {
-                            keepCommentAndSignIn(Object.assign({ action: 'reply' }, payload), errorEl, [replyBtn, postWrap.querySelector('.cancel-reply-btn')]);
+                            keepCommentAndSignIn(Object.assign({ action: 'reply' }, payload), errorEl, [replyBtn, postWrap.querySelector('.cancel-reply-btn')])
+                                .then(function (saved) { if (! saved) replyBtn.disabled = false; });
                             return;
                         }
+                        replyBtn.disabled = false;
                         showMessage(errorEl, error.message);
                     });
             }
@@ -825,6 +830,9 @@
                         if (! editor || editor.isEmpty()) return;
 
                         const payload = { body: editor.getHTML(), mentioned_user_ids: editor.getMentionedUserIds() };
+                        // Disabled while it's sent, so a second click or
+                        // Ctrl/Cmd+Enter can't save it twice.
+                        saveBtn.disabled = true;
                         requestOrThrow('/comments/' + card.dataset.commentId, 'PUT', payload, 'Failed to save comment.')
                             .then(function (response) {
                                 return response.json();
@@ -834,9 +842,11 @@
                             })
                             .catch(function (error) {
                                 if (error.sessionExpired) {
-                                    keepCommentAndSignIn(Object.assign({ action: 'edit', comment_id: Number(card.dataset.commentId) }, payload), editMessage, [saveBtn, controls.querySelector('.cancel-comment-btn')]);
+                                    keepCommentAndSignIn(Object.assign({ action: 'edit', comment_id: Number(card.dataset.commentId) }, payload), editMessage, [saveBtn, controls.querySelector('.cancel-comment-btn')])
+                                        .then(function (saved) { if (! saved) saveBtn.disabled = false; });
                                     return;
                                 }
+                                saveBtn.disabled = false;
                                 alert(error.message);
                             });
                     }
