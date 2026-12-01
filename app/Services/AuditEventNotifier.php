@@ -33,11 +33,18 @@ class AuditEventNotifier
             return;
         }
 
-        if ($eventType === NotificationEventType::TaskAssigned && $this->isSelfAssignment($auditLog)) {
-            return;
-        }
+        // Nobody is told about their own change, whatever the event type or
+        // whichever rule (personal or team) would otherwise include them.
+        // This also covers self-assignment: task_assigned only ever
+        // reaches the new assignee (see NotificationSettingsResolver), so
+        // when the new assignee made the change, no one is left.
+        $actorId = (int) $auditLog->user_id;
+        $candidateIds = array_filter(
+            $this->candidateUserIds($eventType, $auditLog),
+            fn (int $userId) => $userId !== $actorId,
+        );
 
-        foreach ($this->candidateUserIds($eventType, $auditLog) as $userId) {
+        foreach ($candidateIds as $userId) {
             $user = User::find($userId);
 
             if (! $user) {
@@ -54,21 +61,6 @@ class AuditEventNotifier
                 $user->notify(new AuditEventMailNotification($auditLog, $eventType->label()));
             }
         }
-    }
-
-    /**
-     * "Assigned to me" is meaningless when the assigner and the new
-     * assignee are the same person — someone picking up their own task
-     * doesn't need to be told they just did that. Compares the actor who
-     * made the change (auditLog->user_id) against the *new* assignee, not
-     * the previous one, so a manager reassigning a task away from
-     * themselves to someone else still notifies that someone else.
-     */
-    private function isSelfAssignment(AuditLog $auditLog): bool
-    {
-        $newAssigneeId = $this->resolver->newAssigneeId($auditLog);
-
-        return $newAssigneeId !== null && $auditLog->user_id !== null && $newAssigneeId === (int) $auditLog->user_id;
     }
 
     private function matchEventType(AuditLog $auditLog): ?NotificationEventType
