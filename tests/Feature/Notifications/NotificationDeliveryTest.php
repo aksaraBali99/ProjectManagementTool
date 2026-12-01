@@ -934,3 +934,40 @@ test('an edit to the title alone still notifies nobody', function () {
 
     expect(notificationMessages($this->recipient))->toBe([]);
 });
+
+test('a previous assignee who could open the task only as its assignee hears nothing after it moves on', function () {
+    // No department access: A could see the task only because it was theirs.
+    $userA = staffMemberIn($this->orgA);
+    $this->projectA->staff()->attach([$userA->id, $this->recipient->id]);
+    $this->task->update(['assignee_id' => $userA->id]);
+    givePersonalInAppRule($userA, 'task_status_changed');
+
+    saveTaskAs($this, $this->management, ['assignee_id' => $this->recipient->id, 'status' => 'completed']);
+
+    expect(notificationMessages($userA))->toBe([]);
+});
+
+test('each channel is labelled with the type that asked for it', function () {
+    $this->projectA->staff()->attach($this->recipient->id);
+    NotificationSetting::create(['owner_id' => $this->recipient->id, 'event_type' => 'task_assigned', 'channel' => 'email', 'recipients' => null, 'is_active' => true]);
+    givePersonalInAppRule($this->recipient, 'task_status_changed');
+    Notification::fake();
+
+    saveTaskAs($this, $this->management, ['assignee_id' => $this->recipient->id, 'status' => 'in_progress']);
+
+    Notification::assertSentTo($this->recipient, AuditEventMailNotification::class,
+        fn ($notification) => $notification->eventLabel === 'Task assigned to you');
+    Notification::assertSentTo($this->recipient, AuditEventDatabaseNotification::class,
+        fn ($notification) => $notification->eventLabel === 'Task status changed');
+});
+
+test('a new assignee who switched off assignment alerts but watches status changes gets "Task status changed"', function () {
+    $this->projectA->staff()->attach($this->recipient->id);
+    givePersonalTaskAssignedRule($this->recipient, isActive: false);
+    givePersonalInAppRule($this->recipient, 'task_status_changed');
+
+    saveTaskAs($this, $this->management, ['assignee_id' => $this->recipient->id, 'status' => 'in_progress']);
+
+    expect(notificationMessages($this->recipient))->toHaveCount(1)
+        ->and(notificationMessages($this->recipient)[0])->toStartWith('Task status changed by ');
+});

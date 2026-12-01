@@ -75,28 +75,27 @@ class AuditEventNotifier
 
         // SOL-0030: one save can match several event types (a new assignee
         // and a new status). Each person gets at most one notification per
-        // channel for it: the channels from every type they qualify for,
-        // under the label of the first of those types (assigned, then
-        // status, then priority). The message lists every changed field.
+        // channel for it, labelled with the first type (assigned, then
+        // status, then priority) that gave them that channel — so an
+        // in-app notice that only a status rule asked for says "Task status
+        // changed", even if their assignment rule sent an email. The
+        // message lists every changed field.
         foreach ($recipients as $user) {
-            $channels = [];
-            $label = null;
+            /** @var array<string, string> $labels channel value => label */
+            $labels = [];
 
             foreach ($eventTypes as $eventType) {
-                $typeChannels = $this->resolver->resolveChannels($user, $eventType, $auditLog, $involvedUserIds);
-
-                if ($typeChannels !== []) {
-                    $channels = array_merge($channels, $typeChannels);
-                    $label ??= $eventType->messageLabel();
+                foreach ($this->resolver->resolveChannels($user, $eventType, $auditLog, $involvedUserIds) as $channel) {
+                    $labels[$channel] ??= $eventType->messageLabel();
                 }
             }
 
-            if (in_array(NotificationChannel::InApp->value, $channels, true)) {
-                $user->notify(new AuditEventDatabaseNotification($auditLog, $label));
+            if (isset($labels[NotificationChannel::InApp->value])) {
+                $user->notify(new AuditEventDatabaseNotification($auditLog, $labels[NotificationChannel::InApp->value]));
             }
 
-            if (in_array(NotificationChannel::Email->value, $channels, true)) {
-                $user->notify(new AuditEventMailNotification($auditLog, $label));
+            if (isset($labels[NotificationChannel::Email->value])) {
+                $user->notify(new AuditEventMailNotification($auditLog, $labels[NotificationChannel::Email->value]));
             }
         }
     }
@@ -106,7 +105,11 @@ class AuditEventNotifier
      * — the previous assignee, for this audit row only: they hear when
      * their old task's status or priority changes in that same save.
      * Afterwards they're involved only if something else still ties them
-     * to the task (a subtask, a comment, a mention).
+     * to the task (a subtask, a comment, a mention). Being involved isn't
+     * being able to see it: canSee() runs on the task after the save, so
+     * someone who could open it only as its assignee hears nothing (kept in
+     * the phase 5 review, 2026-12-01: no notification about a task they
+     * can't open).
      *
      * @return list<int>
      */
