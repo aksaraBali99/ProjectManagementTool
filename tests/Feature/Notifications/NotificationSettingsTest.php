@@ -373,3 +373,18 @@ test('the scope choice is shown to a manager and hidden from staff', function ()
         ->assertDontSee('All tasks I can see')
         ->assertDontSee('name="scope[comment_added]"', false);
 });
+
+test('a save without the Scope field keeps a manager\'s "All tasks I can see"', function () {
+    $manager = managerIn($this->orgA);
+    $this->actingAs($manager)->put('/notification-settings/mine', [
+        'preferences' => ['comment_added' => ['in_app' => '1']],
+        'scope' => ['comment_added' => 'all'],
+    ]);
+
+    $this->actingAs($manager)->put('/notification-settings/mine', [
+        'preferences' => ['comment_added' => ['in_app' => '1', 'email' => '1']],
+    ])->assertRedirect('/notification-settings');
+
+    expect(NotificationSetting::where('owner_id', $manager->id)->where('event_type', 'comment_added')->pluck('scope')->map->value->unique()->all())
+        ->toBe(['all']);
+});

@@ -65,8 +65,11 @@ class AuditEventNotifier
 
         // Who the task's personal rules are limited to (SOL-0030, "my
         // tasks"), worked out once for every recipient, and only when
-        // someone is left to ask about.
-        $involvedUserIds = $recipients->isEmpty() ? [] : $task->involvedUserIds();
+        // someone is left to ask about. task_assigned doesn't use it (it
+        // only ever reaches the new assignee), so it's skipped there.
+        $involvedUserIds = $recipients->isEmpty() || $eventType === NotificationEventType::TaskAssigned
+            ? []
+            : $task->involvedUserIds();
 
         foreach ($recipients as $user) {
             $channels = $this->resolver->resolveChannels($user, $eventType, $auditLog, $involvedUserIds);
