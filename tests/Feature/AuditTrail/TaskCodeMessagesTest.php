@@ -100,10 +100,25 @@ test('the "comment added" email and in-app notification name the task', function
     Comment::create(['task_id' => $this->task->id, 'user_id' => $this->owner->id, 'body' => '<p>Looks good to me</p>']);
     $entry = latestEntry('comment.created');
 
-    expect((new AuditEventMailNotification($entry, 'Comment added'))->toMail($this->staff)->subject)
-        ->toBe('Comment added by '.$this->owner->name.': BGS-0001 Fix invoice PDF layout › Looks good to me')
+    $mail = (new AuditEventMailNotification($entry, 'Comment added'))->toMail($this->staff);
+
+    // SOL-0030: the email names the task alone; the comment's text is in
+    // its preview line, once.
+    expect($mail->subject)->toBe('Comment added by '.$this->owner->name.': BGS-0001 Fix invoice PDF layout')
+        ->and(substr_count($mail->subject."\n".implode("\n", $mail->introLines), 'Looks good to me'))->toBe(1)
+        ->and(last($mail->introLines))->toBe('Looks good to me')
+        // The in-app entity_label keeps the comment's snippet.
         ->and((new AuditEventDatabaseNotification($entry, 'Comment added'))->toDatabase($this->staff)['entity_label'])
         ->toBe('BGS-0001 Fix invoice PDF layout › Looks good to me');
+});
+
+test('a comment with no text shows "(no text)", and an edited comment falls back to the change list', function () {
+    $comment = Comment::create(['task_id' => $this->task->id, 'user_id' => $this->owner->id, 'body' => '<p><img src="/storage/photo.png"></p>']);
+    expect(latestEntry('comment.created')->notificationSummary())->toBe('(no text)');
+
+    $comment->update(['body' => '<p>Now with words</p>']);
+    $edited = latestEntry('comment.updated');
+    expect($edited->notificationSummary())->toBe($edited->describeChanges());
 });
 
 test('an imported change, tagged source=import, reads as old to new instead of crashing the Audit Trail', function () {

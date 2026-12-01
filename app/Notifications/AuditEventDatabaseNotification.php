@@ -49,7 +49,9 @@ class AuditEventDatabaseNotification extends Notification
             // list show their avatar.
             'actor_id' => $this->actorId,
             'actor_name' => $this->actorName,
-            'message' => $this->eventLabel.' by '.$this->actorName.': '.$entityLabel.' — '.$this->auditLog->describeChanges(),
+            // SOL-0030: a comment by its task alone, then a short preview of
+            // it (AuditLog::notificationLabel()/notificationSummary()).
+            'message' => $this->eventLabel.' by '.$this->actorName.': '.$this->auditLog->notificationLabel().' — '.$this->auditLog->notificationSummary(),
             'link' => $this->auditLog->linkUrl(),
         ];
     }
