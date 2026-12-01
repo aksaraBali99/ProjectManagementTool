@@ -5,6 +5,7 @@ use App\Models\Department;
 use App\Models\NotificationSetting;
 use App\Models\Organization;
 use App\Models\OrgMember;
+use App\Models\Permission;
 use App\Models\Project;
 use App\Models\Role;
 use App\Models\Task;
@@ -633,4 +634,41 @@ test('a team role rule for clients only reaches clients of the task\'s project',
 
     expect($ourClient->fresh()->notifications()->count())->toBe(1)
         ->and($otherClient->fresh()->notifications()->count())->toBe(0);
+});
+
+test('nobody in a deactivated company is notified about its tasks, as they can no longer open them', function () {
+    $owner = createOwner();
+    givePersonalInAppRule($this->management, 'task_status_changed');
+    givePersonalInAppRule($this->recipient, 'task_status_changed');
+    $this->orgA->update(['is_active' => false]);
+
+    // An owner can still see and change a deactivated company's tasks.
+    $this->actingAs($owner)->put("/tasks/{$this->task->id}", [
+        'project_id' => $this->projectA->id,
+        'department_id' => $this->deptA->id,
+        'title' => 'Delivery test task',
+        'description' => 'Same description',
+        'priority' => 'medium',
+        'status' => 'in_progress',
+    ])->assertRedirect();
+
+    expect($this->task->fresh()->status->value)->toBe('in_progress')
+        ->and($this->management->fresh()->notifications()->count())->toBe(0)
+        ->and($this->recipient->fresh()->notifications()->count())->toBe(0);
+});
+
+test('a role without view_comments gets no comment notifications, but still hears about status changes', function () {
+    $staffRole = Role::where('slug', 'staff')->first();
+    $staffRole->permissions()->detach(Permission::where('slug', 'view_comments')->value('id'));
+    givePersonalInAppRule($this->recipient, 'comment_added');
+    givePersonalInAppRule($this->recipient, 'task_status_changed');
+
+    $this->actingAs($this->management)
+        ->postJson("/tasks/{$this->task->id}/comments", ['body' => 'Not for staff'])
+        ->assertCreated();
+    changeTaskStatus($this)->assertRedirect();
+
+    $messages = $this->recipient->fresh()->notifications()->get()->pluck('data.message');
+    expect($messages)->toHaveCount(1)
+        ->and($messages->first())->toStartWith('Task status changed by ');
 });

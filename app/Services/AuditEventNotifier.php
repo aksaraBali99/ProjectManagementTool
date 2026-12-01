@@ -58,14 +58,10 @@ class AuditEventNotifier
             fn (int $userId) => $userId !== $actorId,
         );
 
-        // SOL-0030: only people who can open the task hear about it, whatever
-        // rule (personal or team) included them. Asks the real
-        // TaskPolicy::view() rather than re-deriving it, so the company
-        // (view_tasks in the task's organization), department access,
-        // assignment and a client's own projects all count exactly as they
-        // do for opening the task.
+        $comment = $auditLog->entity_type === 'comment' ? Comment::find($auditLog->entity_id) : null;
+
         $recipients = $candidateIds === [] ? collect() : User::whereIn('id', $candidateIds)->get()
-            ->filter(fn (User $user) => Gate::forUser($user)->allows('view', $task));
+            ->filter(fn (User $user) => $this->canSee($user, $task, $comment));
 
         foreach ($recipients as $user) {
             $channels = $this->resolver->resolveChannels($user, $eventType, $auditLog);
@@ -78,6 +74,46 @@ class AuditEventNotifier
                 $user->notify(new AuditEventMailNotification($auditLog, $eventType->messageLabel()));
             }
         }
+    }
+
+    /**
+     * SOL-0030: whether this person could open what the notification is
+     * about, whatever rule (personal or team) included them. Asks the real
+     * policies rather than re-deriving them:
+     *
+     * - The task's company must be one they can see: a deactivated company
+     *   drops out of visibleOrganizationIds() for everyone but owners and
+     *   super admins. TaskPolicy::view() doesn't check this, but opening
+     *   the task does (the organization scope on Task), so it's checked
+     *   here too.
+     * - TaskPolicy::view(): view_tasks in the task's company, owner/super
+     *   admin/management, department access, assignee or subtask assignee,
+     *   or a client's own project.
+     * - For a comment, CommentPolicy::view() as well (view_comments), since
+     *   the notification carries the comment's text.
+     *
+     * hasDepartmentAccess() and isClientOnProject() inside the policy also
+     * filter by the signed-in user's companies. That's the person who made
+     * the change, who can always see the task's company, so the answer is
+     * the recipient's own; and the first check above covers the company
+     * from the recipient's side even with no one signed in.
+     *
+     * Checked when the event happens: the queued email is still sent if the
+     * person loses access before it goes out.
+     */
+    private function canSee(User $user, Task $task, ?Comment $comment): bool
+    {
+        if (! $user->hasGlobalRole() && ! in_array($task->organization_id, $user->visibleOrganizationIds(), true)) {
+            return false;
+        }
+
+        $gate = Gate::forUser($user);
+
+        if (! $gate->allows('view', $task)) {
+            return false;
+        }
+
+        return $comment === null || $gate->allows('view', $comment);
     }
 
     /**
