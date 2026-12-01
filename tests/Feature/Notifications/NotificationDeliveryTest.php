@@ -830,3 +830,144 @@ test('"All tasks I can see" only counts in companies where the user is managemen
 
     expect($user->fresh()->notifications()->count())->toBe(0);
 });
+
+// --- SOL-0030: one save that changes several fields ------------------------
+
+/** One task edit-form save, as $actor, with these fields changed. */
+function saveTaskAs($test, User $actor, array $changes)
+{
+    return $test->actingAs($actor)->put("/tasks/{$test->task->id}", array_merge([
+        'project_id' => $test->projectA->id,
+        'department_id' => $test->deptA->id,
+        'assignee_id' => $test->task->fresh()->assignee_id,
+        'title' => 'Delivery test task',
+        'description' => 'Same description',
+        'priority' => 'medium',
+        'status' => 'pending',
+    ], $changes))->assertRedirect();
+}
+
+/** @return list<string> */
+function notificationMessages(User $user): array
+{
+    return $user->fresh()->notifications()->get()->pluck('data.message')->all();
+}
+
+test('one save that changes the assignee and the status tells the new assignee and the status watchers', function () {
+    $this->projectA->staff()->attach($this->recipient->id);
+    givePersonalTaskAssignedRule($this->recipient);
+    $statusWatcher = staffMemberIn($this->orgA, $this->deptA);
+    givePersonalInAppRule($statusWatcher, 'task_status_changed');
+    involveInTask($this, $statusWatcher);
+
+    saveTaskAs($this, $this->management, ['assignee_id' => $this->recipient->id, 'status' => 'in_progress']);
+
+    expect(notificationMessages($this->recipient))->toHaveCount(1)
+        ->and(notificationMessages($this->recipient)[0])->toStartWith('Task assigned to you by ')
+        ->and(notificationMessages($statusWatcher))->toHaveCount(1)
+        ->and(notificationMessages($statusWatcher)[0])->toStartWith('Task status changed by ');
+});
+
+test('the new assignee who also watches status changes gets exactly one notification, as "Task assigned to you"', function () {
+    $this->projectA->staff()->attach($this->recipient->id);
+    givePersonalTaskAssignedRule($this->recipient);
+    givePersonalInAppRule($this->recipient, 'task_status_changed');
+
+    saveTaskAs($this, $this->management, ['assignee_id' => $this->recipient->id, 'status' => 'in_progress']);
+
+    $messages = notificationMessages($this->recipient);
+    expect($messages)->toHaveCount(1)
+        ->and($messages[0])->toStartWith('Task assigned to you by ')
+        // One message, every change in it.
+        ->and($messages[0])->toContain('Status changed from Pending to');
+});
+
+test('reassigning from A to B and completing the task tells B it was assigned and A that its status changed', function () {
+    $userA = staffMemberIn($this->orgA, $this->deptA);
+    $userB = $this->recipient;
+    $this->projectA->staff()->attach([$userA->id, $userB->id]);
+    $this->task->update(['assignee_id' => $userA->id]);
+    givePersonalTaskAssignedRule($userB);
+    // "My tasks" (the default), and A isn't otherwise involved.
+    givePersonalInAppRule($userA, 'task_status_changed');
+    givePersonalInAppRule($this->management, 'task_status_changed');
+
+    saveTaskAs($this, $this->management, ['assignee_id' => $userB->id, 'status' => 'completed']);
+
+    expect(notificationMessages($userB))->toHaveCount(1)
+        ->and(notificationMessages($userB)[0])->toStartWith('Task assigned to you by ')
+        ->and(notificationMessages($userA))->toHaveCount(1)
+        ->and(notificationMessages($userA)[0])->toStartWith('Task status changed by ')
+        ->and(notificationMessages($this->management))->toBe([]);
+});
+
+test('the previous assignee counts as involved only for that save', function () {
+    $userA = staffMemberIn($this->orgA, $this->deptA);
+    $this->projectA->staff()->attach([$userA->id, $this->recipient->id]);
+    $this->task->update(['assignee_id' => $userA->id]);
+    givePersonalInAppRule($userA, 'task_status_changed');
+
+    saveTaskAs($this, $this->management, ['assignee_id' => $this->recipient->id]);
+    saveTaskAs($this, $this->management, ['status' => 'in_progress']);
+
+    expect(notificationMessages($userA))->toBe([]);
+});
+
+test('one save that changes the status and the priority also tells priority watchers', function () {
+    givePersonalInAppRule($this->recipient, 'task_priority_changed');
+    involveInTask($this, $this->recipient);
+
+    saveTaskAs($this, $this->management, ['status' => 'in_progress', 'priority' => 'high']);
+
+    expect(notificationMessages($this->recipient))->toHaveCount(1)
+        ->and(notificationMessages($this->recipient)[0])->toStartWith('Task priority changed by ');
+});
+
+test('an edit to the title alone still notifies nobody', function () {
+    foreach (['task_status_changed', 'task_priority_changed', 'comment_added'] as $eventType) {
+        givePersonalInAppRule($this->recipient, $eventType);
+    }
+    givePersonalTaskAssignedRule($this->recipient);
+    involveInTask($this, $this->recipient);
+
+    saveTaskAs($this, $this->management, ['title' => 'A new title']);
+
+    expect(notificationMessages($this->recipient))->toBe([]);
+});
+
+test('a previous assignee who could open the task only as its assignee hears nothing after it moves on', function () {
+    // No department access: A could see the task only because it was theirs.
+    $userA = staffMemberIn($this->orgA);
+    $this->projectA->staff()->attach([$userA->id, $this->recipient->id]);
+    $this->task->update(['assignee_id' => $userA->id]);
+    givePersonalInAppRule($userA, 'task_status_changed');
+
+    saveTaskAs($this, $this->management, ['assignee_id' => $this->recipient->id, 'status' => 'completed']);
+
+    expect(notificationMessages($userA))->toBe([]);
+});
+
+test('each channel is labelled with the type that asked for it', function () {
+    $this->projectA->staff()->attach($this->recipient->id);
+    NotificationSetting::create(['owner_id' => $this->recipient->id, 'event_type' => 'task_assigned', 'channel' => 'email', 'recipients' => null, 'is_active' => true]);
+    givePersonalInAppRule($this->recipient, 'task_status_changed');
+    Notification::fake();
+
+    saveTaskAs($this, $this->management, ['assignee_id' => $this->recipient->id, 'status' => 'in_progress']);
+
+    Notification::assertSentTo($this->recipient, AuditEventMailNotification::class,
+        fn ($notification) => $notification->eventLabel === 'Task assigned to you');
+    Notification::assertSentTo($this->recipient, AuditEventDatabaseNotification::class,
+        fn ($notification) => $notification->eventLabel === 'Task status changed');
+});
+
+test('a new assignee who switched off assignment alerts but watches status changes gets "Task status changed"', function () {
+    $this->projectA->staff()->attach($this->recipient->id);
+    givePersonalTaskAssignedRule($this->recipient, isActive: false);
+    givePersonalInAppRule($this->recipient, 'task_status_changed');
+
+    saveTaskAs($this, $this->management, ['assignee_id' => $this->recipient->id, 'status' => 'in_progress']);
+
+    expect(notificationMessages($this->recipient))->toHaveCount(1)
+        ->and(notificationMessages($this->recipient)[0])->toStartWith('Task status changed by ');
+});
