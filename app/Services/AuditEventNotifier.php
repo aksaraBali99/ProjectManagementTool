@@ -33,6 +33,10 @@ class AuditEventNotifier
             return;
         }
 
+        // The actor's name goes into every message ("... by Budi Santoso"),
+        // so the user is loaded once here rather than once per recipient.
+        $auditLog->loadMissing('user');
+
         // Nobody is told about their own change, whatever the event type or
         // whichever rule (personal or team) would otherwise include them.
         // This also covers self-assignment: task_assigned only ever
@@ -54,11 +58,11 @@ class AuditEventNotifier
             $channels = $this->resolver->resolveChannels($user, $eventType, $auditLog);
 
             if (in_array(NotificationChannel::InApp->value, $channels, true)) {
-                $user->notify(new AuditEventDatabaseNotification($auditLog, $eventType->label()));
+                $user->notify(new AuditEventDatabaseNotification($auditLog, $eventType->messageLabel()));
             }
 
             if (in_array(NotificationChannel::Email->value, $channels, true)) {
-                $user->notify(new AuditEventMailNotification($auditLog, $eventType->label()));
+                $user->notify(new AuditEventMailNotification($auditLog, $eventType->messageLabel()));
             }
         }
     }

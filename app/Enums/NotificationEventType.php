@@ -33,6 +33,22 @@ enum NotificationEventType: string
     }
 
     /**
+     * The label at the start of a notification's message, followed by
+     * "by <actor>". label() stays the settings page's wording ("Task
+     * assigned to me" reads as a preference there, but not as "Task
+     * assigned to me by Budi" in a message).
+     */
+    public function messageLabel(): string
+    {
+        return match ($this) {
+            self::TaskStatusChanged => 'Task status changed',
+            self::TaskAssigned => 'Task assigned to you',
+            self::CommentAdded => 'Comment added',
+            self::TaskPriorityChanged => 'Task priority changed',
+        };
+    }
+
+    /**
      * The audit_log 'action' value(s) that mean this event happened.
      * TaskAssigned matches a fresh assignment or reassignment on either a
      * task or one of its subtasks — "assigned to me" means the same thing

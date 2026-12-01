@@ -18,10 +18,19 @@ class AuditEventMailNotification extends Notification implements ShouldQueue
 {
     use Queueable;
 
+    /**
+     * SOL-0030: who made the change, read when the event happens and
+     * queued with the email as a string, so it matches the in-app
+     * notification even if they're renamed before the email is sent.
+     */
+    public readonly string $actorName;
+
     public function __construct(
         public readonly AuditLog $auditLog,
         public readonly string $eventLabel,
-    ) {}
+    ) {
+        $this->actorName = $auditLog->actorName();
+    }
 
     public function via($notifiable): array
     {
@@ -36,11 +45,14 @@ class AuditEventMailNotification extends Notification implements ShouldQueue
         // sending, not as of the event: a task moved in between shows its
         // new code.
         $entityLabel = $this->auditLog->entityLabel();
+        // SOL-0030: a comment is "Comment by", the rest "Changed by".
+        $actorLine = ($this->auditLog->entity_type === 'comment' ? 'Comment by ' : 'Changed by ').$this->actorName;
 
         $message = (new MailMessage)
-            ->subject($this->eventLabel.': '.$entityLabel)
+            ->subject($this->eventLabel.' by '.$this->actorName.': '.$entityLabel)
             ->line($this->eventLabel)
             ->line($entityLabel)
+            ->line($actorLine)
             ->line($this->auditLog->describeChanges());
 
         if ($link = $this->auditLog->linkUrl()) {
