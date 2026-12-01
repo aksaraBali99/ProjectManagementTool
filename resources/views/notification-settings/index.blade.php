@@ -14,6 +14,8 @@
 
     <h2 class="mt-6 text-[12px] font-semibold uppercase tracking-[0.05em] text-gray-500">My Notification Preferences</h2>
     <p class="mt-1 text-[11px] text-gray-500">Choose which events notify you personally, and how. This is your own preference — no special permission needed.</p>
+    {{-- SOL-0030: personal status, priority and comment rules are limited to "my tasks" (NotificationSettingsResolver). --}}
+    <p class="mt-1 text-[11px] text-gray-500">Status, priority and comment events notify you about tasks you are assigned to, have a subtask on, or have commented on or been mentioned in.</p>
 
     <form method="POST" action="{{ route('notification-settings.update-mine') }}" class="mt-3">
         @csrf

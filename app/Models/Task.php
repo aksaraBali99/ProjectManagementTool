@@ -676,4 +676,29 @@ class Task extends Model
             ->filter(fn (User $user) => $user->hasPermission('view_tasks', $this->organization_id))
             ->values();
     }
+
+    /**
+     * SOL-0030: the people "involved" in this task, which is what a
+     * personal status, priority or comment notification rule is limited
+     * to: its assignee, the assignees of its subtasks, the authors of its
+     * comments, and anyone mentioned in them. Worked out once per event
+     * (AuditEventNotifier), not once per recipient. Says nothing about
+     * whether they may still see the task; that's checked separately.
+     *
+     * @return list<int>
+     */
+    public function involvedUserIds(): array
+    {
+        $commentIds = $this->comments()->select('id');
+
+        return collect([$this->assignee_id])
+            ->merge($this->subtasks()->whereNotNull('assignee_id')->pluck('assignee_id'))
+            ->merge($this->comments()->pluck('user_id'))
+            ->merge(DB::table('comment_mentions')->whereIn('comment_id', $commentIds)->pluck('user_id'))
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+    }
 }

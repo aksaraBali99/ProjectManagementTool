@@ -30,10 +30,16 @@ use App\Models\User;
 class NotificationSettingsResolver
 {
     /**
+     * $involvedUserIds is Task::involvedUserIds() for the task the event is
+     * about, worked out once by the caller for all recipients. Required so
+     * no caller can skip the "my tasks" limit on personal rules by
+     * accident.
+     *
+     * @param  list<int>  $involvedUserIds
      * @return list<string> resolved NotificationChannel values; empty
      *                      means this user should not be notified.
      */
-    public function resolveChannels(User $user, NotificationEventType $eventType, AuditLog $auditLog): array
+    public function resolveChannels(User $user, NotificationEventType $eventType, AuditLog $auditLog, array $involvedUserIds): array
     {
         $personalRows = NotificationSetting::where('owner_id', $user->id)
             ->where('event_type', $eventType->value)
@@ -52,6 +58,17 @@ class NotificationSettingsResolver
                 return [];
             }
 
+            // SOL-0030 (owner decision, 2026-11-30): a personal status,
+            // priority or comment rule means "my tasks" — ones this user is
+            // assigned to, has a subtask on, or has commented on or been
+            // mentioned in — not everything they can see. Same as above,
+            // the personal rule still blocks the admin path, so a task
+            // they're not involved in produces nothing for them. Admin
+            // (team) rules below keep their broadcast meaning.
+            if ($eventType !== NotificationEventType::TaskAssigned && ! in_array($user->id, $involvedUserIds, true)) {
+                return [];
+            }
+
             return $personalRows->where('is_active', true)
                 ->pluck('channel')
                 ->map(fn ($channel) => $channel->value)
@@ -63,9 +80,12 @@ class NotificationSettingsResolver
         return $this->resolveAdminChannels($user, $eventType, $auditLog);
     }
 
-    public function shouldNotify(User $user, NotificationEventType $eventType, AuditLog $auditLog): bool
+    /**
+     * @param  list<int>  $involvedUserIds
+     */
+    public function shouldNotify(User $user, NotificationEventType $eventType, AuditLog $auditLog, array $involvedUserIds): bool
     {
-        return $this->resolveChannels($user, $eventType, $auditLog) !== [];
+        return $this->resolveChannels($user, $eventType, $auditLog, $involvedUserIds) !== [];
     }
 
     /**

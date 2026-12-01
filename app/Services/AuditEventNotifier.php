@@ -63,8 +63,13 @@ class AuditEventNotifier
         $recipients = $candidateIds === [] ? collect() : User::whereIn('id', $candidateIds)->get()
             ->filter(fn (User $user) => $this->canSee($user, $task, $comment));
 
+        // Who the task's personal rules are limited to (SOL-0030, "my
+        // tasks"), worked out once for every recipient, and only when
+        // someone is left to ask about.
+        $involvedUserIds = $recipients->isEmpty() ? [] : $task->involvedUserIds();
+
         foreach ($recipients as $user) {
-            $channels = $this->resolver->resolveChannels($user, $eventType, $auditLog);
+            $channels = $this->resolver->resolveChannels($user, $eventType, $auditLog, $involvedUserIds);
 
             if (in_array(NotificationChannel::InApp->value, $channels, true)) {
                 $user->notify(new AuditEventDatabaseNotification($auditLog, $eventType->messageLabel()));
