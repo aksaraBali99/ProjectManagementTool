@@ -14,6 +14,7 @@ use App\Models\Task;
 use App\Models\User;
 use App\Notifications\AuditEventDatabaseNotification;
 use App\Notifications\AuditEventMailNotification;
+use App\Notifications\MentionedInCommentNotification;
 use App\Support\RichText;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RoleSeeder;
@@ -1122,4 +1123,41 @@ test('editing a comment to add a mention sends only the mention, as before', fun
     $messages = notificationMessages($this->recipient);
     expect($messages)->toHaveCount(2)
         ->and(collect($messages)->filter(fn ($message) => str_contains($message, 'mentioned you in task')))->toHaveCount(1);
+});
+
+test('a mentioned user with an email "Comment added" rule still gets the email, but only the mention in their bell', function () {
+    Notification::fake();
+    $this->projectA->staff()->attach($this->recipient->id);
+    givePersonalInAppRule($this->recipient, 'comment_added');
+    NotificationSetting::create(['owner_id' => $this->recipient->id, 'event_type' => 'comment_added', 'channel' => 'email', 'recipients' => null, 'is_active' => true]);
+    involveInTask($this, $this->recipient);
+
+    postCommentMentioning($this, $this->management, [$this->recipient], 'Please check the totals');
+
+    Notification::assertSentTo($this->recipient, AuditEventMailNotification::class,
+        fn ($notification) => $notification->eventLabel === 'Comment added' && $notification->afterCommit === true);
+    Notification::assertNotSentTo($this->recipient, AuditEventDatabaseNotification::class);
+    Notification::assertSentTo($this->recipient, MentionedInCommentNotification::class,
+        fn ($notification) => str_ends_with(
+            $notification->toDatabase($this->recipient)['message'],
+            '": Please check the totals @'.$this->recipient->name,
+        ));
+});
+
+test('the mention notification carries the comment\'s short preview', function () {
+    $mentioned = mentionableStaff($this);
+
+    postCommentMentioning($this, $this->management, [$mentioned], 'Start of a long mention. '.str_repeat('More words here. ', 40));
+
+    $message = notificationMessages($mentioned)[0];
+    expect($message)->toContain('": Start of a long mention. More words here.')
+        ->and($message)->toEndWith('...')
+        ->and(mb_strlen($message))->toBeLessThan(400);
+});
+
+test('a notification email is queued only after the transaction that triggered it commits', function () {
+    postCommentAs($this, $this->management, 'A comment');
+    $entry = AuditLog::where('action', 'comment.created')->latest('id')->firstOrFail();
+
+    expect((new AuditEventMailNotification($entry, 'Comment added'))->afterCommit)->toBeTrue();
 });

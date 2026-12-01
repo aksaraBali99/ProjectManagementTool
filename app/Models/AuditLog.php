@@ -181,9 +181,20 @@ class AuditLog extends Model
             return $this->describeChanges();
         }
 
+        return self::commentPreview($body);
+    }
+
+    /**
+     * SOL-0030: a comment body's notification preview — its first
+     * NOTIFICATION_PREVIEW_LENGTH characters of plain text, on one line,
+     * ending in "..." when cut; "(no text)" for a comment of only an image
+     * or attachment. Shared by notificationSummary() and the @mention
+     * notification, so both read the same.
+     */
+    public static function commentPreview(string $body): string
+    {
         $text = Str::squish(RichText::plainText($body));
 
-        // A comment of only an image or attachment has no text to show.
         return $text === '' ? '(no text)' : Str::limit($text, self::NOTIFICATION_PREVIEW_LENGTH);
     }
 

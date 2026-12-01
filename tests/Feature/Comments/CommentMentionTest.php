@@ -86,15 +86,16 @@ test('the mention notification links to the task edit page and names the task an
     $mentioned = makeProjectMember($this->projectA, $this->deptA);
 
     $this->actingAs($this->management)->postJson("/tasks/{$this->task->id}/comments", [
-        'body' => '@'.$mentioned->name,
+        'body' => 'Please review @'.$mentioned->name,
         'mentioned_user_ids' => [$mentioned->id],
     ])->assertCreated();
 
-    Notification::assertSentTo($mentioned, function (MentionedInCommentNotification $notification) {
+    Notification::assertSentTo($mentioned, function (MentionedInCommentNotification $notification) use ($mentioned) {
         $data = $notification->toDatabase($notification);
 
-        // task #118 phase 4: the task's code before the quoted title.
-        return $data['message'] === $this->management->name.' mentioned you in task '.$this->task->fresh()->code.' "Ship the launch page".'
+        // task #118 phase 4: the task's code before the quoted title;
+        // SOL-0030: then the comment's preview.
+        return $data['message'] === $this->management->name.' mentioned you in task '.$this->task->fresh()->code.' "Ship the launch page": Please review @'.$mentioned->name
             && $data['actor_id'] === $this->management->id
             && $data['actor_name'] === $this->management->name
             && $data['link'] === route('tasks.edit', $this->task->id);

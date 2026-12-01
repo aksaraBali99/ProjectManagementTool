@@ -23,8 +23,9 @@ class CommentObserver
 
     public function created(Comment $comment): void
     {
-        // SOL-0030: whoever the new comment mentions gets the mention
-        // notification instead of "Comment added" (CommentController::store()).
+        // SOL-0030: whoever the new comment mentions gets the mention in
+        // their bell instead of an in-app "Comment added"; a "Comment added"
+        // email still goes (CommentController::store()).
         $this->log($comment, 'comment.created', ['body' => $comment->body], $comment->pendingMentionIds);
     }
 
@@ -46,9 +47,9 @@ class CommentObserver
     }
 
     /**
-     * @param  list<int>  $excludeUserIds  people this event's notification leaves out
+     * @param  list<int>  $inAppExcludeUserIds  people this event's in-app notification leaves out
      */
-    private function log(Comment $comment, string $action, array $changes = [], array $excludeUserIds = []): void
+    private function log(Comment $comment, string $action, array $changes = [], array $inAppExcludeUserIds = []): void
     {
         if (! auth()->check()) {
             return;
@@ -65,7 +66,7 @@ class CommentObserver
         ]);
 
         if (! $this->shouldSuppressNotification()) {
-            $this->notifier->notify($auditLog, excludeUserIds: $excludeUserIds);
+            $this->notifier->notify($auditLog, inAppExcludeUserIds: $inAppExcludeUserIds);
         }
     }
 }
