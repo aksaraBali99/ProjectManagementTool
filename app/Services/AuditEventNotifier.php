@@ -31,9 +31,9 @@ class AuditEventNotifier
 
     public function notify(AuditLog $auditLog): void
     {
-        $eventType = $this->matchEventType($auditLog);
+        $eventTypes = $this->matchEventTypes($auditLog);
 
-        if (! $eventType) {
+        if ($eventTypes === []) {
             return;
         }
 
@@ -53,10 +53,12 @@ class AuditEventNotifier
         // reaches the new assignee (see NotificationSettingsResolver), so
         // when the new assignee made the change, no one is left.
         $actorId = (int) $auditLog->user_id;
-        $candidateIds = array_filter(
-            $this->candidateUserIds($eventType, $auditLog),
-            fn (int $userId) => $userId !== $actorId,
-        );
+        $candidateIds = collect($eventTypes)
+            ->flatMap(fn (NotificationEventType $eventType) => $this->candidateUserIds($eventType, $auditLog))
+            ->unique()
+            ->reject(fn (int $userId) => $userId === $actorId)
+            ->values()
+            ->all();
 
         $comment = $auditLog->entity_type === 'comment' ? Comment::find($auditLog->entity_id) : null;
 
@@ -65,23 +67,59 @@ class AuditEventNotifier
 
         // Who the task's personal rules are limited to (SOL-0030, "my
         // tasks"), worked out once for every recipient, and only when
-        // someone is left to ask about. task_assigned doesn't use it (it
-        // only ever reaches the new assignee), so it's skipped there.
-        $involvedUserIds = $recipients->isEmpty() || $eventType === NotificationEventType::TaskAssigned
-            ? []
-            : $task->involvedUserIds();
+        // someone is left to ask about and a type other than task_assigned
+        // (which only ever reaches the new assignee) needs it.
+        $needsInvolved = $recipients->isNotEmpty()
+            && collect($eventTypes)->contains(fn (NotificationEventType $type) => $type !== NotificationEventType::TaskAssigned);
+        $involvedUserIds = $needsInvolved ? $this->involvedUserIds($task, $auditLog) : [];
 
+        // SOL-0030: one save can match several event types (a new assignee
+        // and a new status). Each person gets at most one notification per
+        // channel for it: the channels from every type they qualify for,
+        // under the label of the first of those types (assigned, then
+        // status, then priority). The message lists every changed field.
         foreach ($recipients as $user) {
-            $channels = $this->resolver->resolveChannels($user, $eventType, $auditLog, $involvedUserIds);
+            $channels = [];
+            $label = null;
+
+            foreach ($eventTypes as $eventType) {
+                $typeChannels = $this->resolver->resolveChannels($user, $eventType, $auditLog, $involvedUserIds);
+
+                if ($typeChannels !== []) {
+                    $channels = array_merge($channels, $typeChannels);
+                    $label ??= $eventType->messageLabel();
+                }
+            }
 
             if (in_array(NotificationChannel::InApp->value, $channels, true)) {
-                $user->notify(new AuditEventDatabaseNotification($auditLog, $eventType->messageLabel()));
+                $user->notify(new AuditEventDatabaseNotification($auditLog, $label));
             }
 
             if (in_array(NotificationChannel::Email->value, $channels, true)) {
-                $user->notify(new AuditEventMailNotification($auditLog, $eventType->messageLabel()));
+                $user->notify(new AuditEventMailNotification($auditLog, $label));
             }
         }
+    }
+
+    /**
+     * Task::involvedUserIds(), plus — for a save that changed the assignee
+     * — the previous assignee, for this audit row only: they hear when
+     * their old task's status or priority changes in that same save.
+     * Afterwards they're involved only if something else still ties them
+     * to the task (a subtask, a comment, a mention).
+     *
+     * @return list<int>
+     */
+    private function involvedUserIds(Task $task, AuditLog $auditLog): array
+    {
+        $ids = $task->involvedUserIds();
+        $assigneeChange = $auditLog->changes['assignee_id'] ?? null;
+
+        if (is_array($assigneeChange) && ($assigneeChange['old'] ?? null) !== null) {
+            $ids[] = (int) $assigneeChange['old'];
+        }
+
+        return array_values(array_unique($ids));
     }
 
     /**
@@ -149,15 +187,48 @@ class AuditEventNotifier
         return Task::withoutGlobalScope('organization')->withTrashed()->find($taskId);
     }
 
-    private function matchEventType(AuditLog $auditLog): ?NotificationEventType
+    /**
+     * Every event type an audit row stands for, in the order their labels
+     * win (assigned, status, priority, comment). The type from its action,
+     * as always; and, SOL-0030, for a task row that's a diff of one save
+     * (task.reassigned, task.status_changed, task.priority_changed), each
+     * type whose field also changed in it. TaskObserver names the row
+     * after just one of them (assignee over status over priority), so
+     * without this a save that changed the assignee and the status told
+     * status watchers nothing. task.updated (title, description, dates...)
+     * stays unmatched, so such an edit still notifies nobody.
+     *
+     * @return list<NotificationEventType>
+     */
+    private function matchEventTypes(AuditLog $auditLog): array
     {
-        foreach (NotificationEventType::cases() as $eventType) {
-            if (in_array($auditLog->action, $eventType->matchingAuditActions(), true)) {
-                return $eventType;
+        $order = [
+            NotificationEventType::TaskAssigned,
+            NotificationEventType::TaskStatusChanged,
+            NotificationEventType::TaskPriorityChanged,
+            NotificationEventType::CommentAdded,
+        ];
+
+        $fieldTypes = [
+            'assignee_id' => NotificationEventType::TaskAssigned,
+            'status' => NotificationEventType::TaskStatusChanged,
+            'priority' => NotificationEventType::TaskPriorityChanged,
+        ];
+
+        $matched = array_filter(
+            $order,
+            fn (NotificationEventType $eventType) => in_array($auditLog->action, $eventType->matchingAuditActions(), true),
+        );
+
+        if (in_array($auditLog->action, ['task.reassigned', 'task.status_changed', 'task.priority_changed'], true)) {
+            foreach ($fieldTypes as $field => $eventType) {
+                if (is_array($auditLog->changes[$field] ?? null)) {
+                    $matched[] = $eventType;
+                }
             }
         }
 
-        return null;
+        return array_values(array_filter($order, fn (NotificationEventType $eventType) => in_array($eventType, $matched, true)));
     }
 
     /**
