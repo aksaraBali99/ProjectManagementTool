@@ -108,7 +108,7 @@ class CommentController extends Controller
             'body' => $body,
         ]);
 
-        $this->syncMentions($comment, $task, $data['mentioned_user_ids'] ?? []);
+        $this->syncMentions($comment, $task, $data['mentioned_user_ids'] ?? [], auth()->user());
 
         return response()->json([
             'comment' => [
@@ -150,7 +150,7 @@ class CommentController extends Controller
 
         $comment->update(['body' => $this->cleanBody($data['body'])]);
 
-        $this->syncMentions($comment, $comment->task, $data['mentioned_user_ids'] ?? []);
+        $this->syncMentions($comment, $comment->task, $data['mentioned_user_ids'] ?? [], auth()->user());
 
         return response()->json(['comment' => [
             'id' => $comment->id,
@@ -236,15 +236,20 @@ class CommentController extends Controller
      * "mention the same person twice" and "re-save an unchanged mention
      * on edit" both notify at most once — a dedupe already handled by the
      * pivot itself, not something this method needs to track separately.
+     *
+     * $actor is whoever is saving the comment: its author when posting,
+     * but possibly an owner or super admin editing someone else's comment
+     * (CommentPolicy::update()). SOL-0030: the notification names them,
+     * not the comment's author, and neither of them is notified.
      */
-    private function syncMentions(Comment $comment, Task $task, array $mentionedIds): void
+    private function syncMentions(Comment $comment, Task $task, array $mentionedIds, User $actor): void
     {
         $viewableUserIds = $task->viewableUsers()->pluck('id')->all();
 
         $eligibleIds = collect($mentionedIds)
             ->map(fn ($id) => (int) $id)
             ->unique()
-            ->filter(fn ($id) => $id !== $comment->user_id && in_array($id, $viewableUserIds, true))
+            ->filter(fn ($id) => $id !== $comment->user_id && $id !== $actor->id && in_array($id, $viewableUserIds, true))
             ->values()
             ->all();
 
@@ -254,10 +259,8 @@ class CommentController extends Controller
             return;
         }
 
-        $author = $comment->user;
-
         User::whereIn('id', $result['attached'])->get()->each(
-            fn (User $user) => $user->notify(new MentionedInCommentNotification($task, $author))
+            fn (User $user) => $user->notify(new MentionedInCommentNotification($task, $actor))
         );
     }
 

@@ -188,6 +188,21 @@ test('a notification with no user behind the change names "Someone"', function (
         ->and($mention['message'])->toStartWith('Someone mentioned you in task ');
 });
 
+test('both channels keep the name from when the change was made, even if the person is renamed before the email is sent', function () {
+    $this->task->update(['status' => 'in_progress']);
+    $entry = latestEntry('task.status_changed');
+    $oldName = $this->owner->name;
+
+    // Both are built when the event happens; the queued email is sent later.
+    $database = new AuditEventDatabaseNotification($entry, 'Task status changed');
+    $mail = new AuditEventMailNotification($entry, 'Task status changed');
+    $this->owner->update(['name' => 'Renamed Owner']);
+    $entry->load('user');
+
+    expect($database->toDatabase($this->staff)['actor_name'])->toBe($oldName)
+        ->and($mail->toMail($this->staff)->subject)->toStartWith('Task status changed by '.$oldName.': ');
+});
+
 // --- The Audit Trail page ---------------------------------------------------
 
 test('task.created shows the task code, and task.code_changed shows the old and new codes', function () {

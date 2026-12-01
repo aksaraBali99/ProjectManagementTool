@@ -34,8 +34,8 @@ class AuditEventNotifier
         }
 
         // The actor's name goes into every message ("... by Budi Santoso"),
-        // so it's loaded once here rather than once per recipient.
-        $auditLog->loadMissing('user:id,name');
+        // so the user is loaded once here rather than once per recipient.
+        $auditLog->loadMissing('user');
 
         // Nobody is told about their own change, whatever the event type or
         // whichever rule (personal or team) would otherwise include them.

@@ -14,10 +14,18 @@ use Illuminate\Notifications\Notification;
  */
 class AuditEventDatabaseNotification extends Notification
 {
+    /** SOL-0030: who made the change, read when the event happens. */
+    public readonly ?int $actorId;
+
+    public readonly string $actorName;
+
     public function __construct(
         public readonly AuditLog $auditLog,
         public readonly string $eventLabel,
-    ) {}
+    ) {
+        $this->actorId = $auditLog->user?->id;
+        $this->actorName = $auditLog->actorName();
+    }
 
     public function via($notifiable): array
     {
@@ -29,10 +37,6 @@ class AuditEventDatabaseNotification extends Notification
         // Looked up once for both keys; it names a task by code and title
         // (task #118 phase 4).
         $entityLabel = $this->auditLog->entityLabel();
-        // SOL-0030: who made the change, stored as of now on purpose, so
-        // a later rename doesn't rewrite old notifications. actor_id lets
-        // the list show their avatar.
-        $actorName = $this->auditLog->actorName();
 
         return [
             'audit_log_id' => $this->auditLog->id,
@@ -40,9 +44,12 @@ class AuditEventDatabaseNotification extends Notification
             'entity_type' => $this->auditLog->entity_type,
             'entity_id' => $this->auditLog->entity_id,
             'entity_label' => $entityLabel,
-            'actor_id' => $this->auditLog->user?->id,
-            'actor_name' => $actorName,
-            'message' => $this->eventLabel.' by '.$actorName.': '.$entityLabel.' — '.$this->auditLog->describeChanges(),
+            // SOL-0030: stored as of the event on purpose, so a later
+            // rename doesn't rewrite old notifications. actor_id lets the
+            // list show their avatar.
+            'actor_id' => $this->actorId,
+            'actor_name' => $this->actorName,
+            'message' => $this->eventLabel.' by '.$this->actorName.': '.$entityLabel.' — '.$this->auditLog->describeChanges(),
             'link' => $this->auditLog->linkUrl(),
         ];
     }
