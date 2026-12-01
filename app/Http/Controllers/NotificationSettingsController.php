@@ -4,12 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Enums\NotificationChannel;
 use App\Enums\NotificationEventType;
+use App\Enums\NotificationScope;
 use App\Models\NotificationSetting;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class NotificationSettingsController extends Controller
@@ -31,6 +33,9 @@ class NotificationSettingsController extends Controller
             'eventTypes' => NotificationEventType::cases(),
             'channels' => NotificationChannel::cases(),
             'mine' => $mine,
+            // SOL-0030: who is offered "All tasks I can see" for a personal rule.
+            'canChooseScope' => $user->isManagementOrAboveAnywhere(),
+            'scopes' => NotificationScope::cases(),
             'canManageOthers' => $canManageOthers,
             'rules' => $rules,
             'users' => $canManageOthers ? User::orderBy('name')->get(['id', 'name']) : collect(),
@@ -49,7 +54,21 @@ class NotificationSettingsController extends Controller
         $user = auth()->user();
         $enabled = $request->input('preferences', []);
 
+        $request->validate([
+            'scope' => ['nullable', 'array'],
+            'scope.*' => [Rule::in(NotificationScope::values())],
+        ]);
+
+        // SOL-0030: only super admins, owners and management may widen a
+        // personal rule to "All tasks I can see"; anyone else is saved as
+        // "My tasks", whatever they sent.
+        $canChooseScope = $user->isManagementOrAboveAnywhere();
+
         foreach (NotificationEventType::cases() as $eventType) {
+            $scope = $canChooseScope && $eventType !== NotificationEventType::TaskAssigned
+                ? NotificationScope::tryFrom((string) $request->input("scope.{$eventType->value}")) ?? NotificationScope::Mine
+                : NotificationScope::Mine;
+
             foreach (NotificationChannel::cases() as $channel) {
                 $isActive = ! empty($enabled[$eventType->value][$channel->value]);
 
@@ -60,12 +79,13 @@ class NotificationSettingsController extends Controller
                     ->first();
 
                 if ($setting) {
-                    $setting->update(['is_active' => $isActive]);
+                    $setting->update(['is_active' => $isActive, 'scope' => $scope]);
                 } else {
                     NotificationSetting::create([
                         'owner_id' => $user->id,
                         'event_type' => $eventType->value,
                         'channel' => $channel->value,
+                        'scope' => $scope,
                         'recipients' => null,
                         'is_active' => $isActive,
                     ]);

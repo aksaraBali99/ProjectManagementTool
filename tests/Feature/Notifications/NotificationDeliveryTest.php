@@ -11,6 +11,7 @@ use App\Models\Project;
 use App\Models\Role;
 use App\Models\Task;
 use App\Models\User;
+use App\Notifications\AuditEventDatabaseNotification;
 use App\Notifications\AuditEventMailNotification;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RoleSeeder;
@@ -688,10 +689,11 @@ test('a role without view_comments gets no comment notifications, but still hear
 
 /**
  * SOL-0030: makes $user "involved" in the test task (a personal status,
- * priority or comment rule only covers those tasks) with an earlier comment
- * of theirs. Not via the assignee: changeTaskStatus() sends no assignee_id,
- * so saving would clear it. Written with no one signed in, so it adds no
- * audit row or notification of its own.
+ * priority or comment rule covers those tasks) with an earlier comment of
+ * theirs. Not via the assignee: the edit form always submits its Assignee
+ * field, but this file's changeTaskStatus() request leaves assignee_id out,
+ * which the update reads as "Unassigned". Written with no one signed in, so
+ * it adds no audit row or notification of its own.
  */
 function involveInTask($test, User $user): void
 {
@@ -761,4 +763,70 @@ test('a team rule still reaches a user who isn\'t involved in the task', functio
     postCommentAs($this, $this->management);
 
     expect($this->recipient->fresh()->notifications()->count())->toBe(1);
+});
+
+// --- SOL-0030: personal rule falls back to team rules, and its scope -------
+
+function teamRuleFor(User $owner, User $recipient, string $eventType): NotificationSetting
+{
+    return NotificationSetting::create([
+        'owner_id' => $owner->id,
+        'event_type' => $eventType,
+        'channel' => 'email',
+        'recipients' => ['type' => 'users', 'ids' => [$recipient->id]],
+        'is_active' => true,
+    ]);
+}
+
+test('a personal rule on a task the user isn\'t involved in falls back to the team rules naming them', function () {
+    Notification::fake();
+    givePersonalInAppRule($this->recipient, 'comment_added');
+    teamRuleFor($this->management, $this->recipient, 'comment_added');
+
+    postCommentAs($this, $this->management);
+
+    // The team rule's channel (email), not the personal one (in-app).
+    Notification::assertSentTo($this->recipient, AuditEventMailNotification::class);
+    Notification::assertNotSentTo($this->recipient, AuditEventDatabaseNotification::class);
+});
+
+test('a personal rule with every channel switched off still blocks team rules', function () {
+    Notification::fake();
+    givePersonalInAppRule($this->recipient, 'comment_added')->update(['is_active' => false]);
+    teamRuleFor($this->management, $this->recipient, 'comment_added');
+
+    postCommentAs($this, $this->management);
+
+    Notification::assertNothingSentTo($this->recipient);
+});
+
+test('a manager whose rule reaches "All tasks I can see" hears about a task they aren\'t involved in', function () {
+    $otherManager = User::factory()->create();
+    OrgMember::create(['organization_id' => $this->orgA->id, 'user_id' => $otherManager->id, 'role_id' => Role::where('slug', 'management')->first()->id]);
+    givePersonalInAppRule($otherManager, 'comment_added')->update(['scope' => 'all']);
+
+    postCommentAs($this, $this->management);
+
+    expect($otherManager->fresh()->notifications()->count())->toBe(1);
+});
+
+test('a staff user\'s rule set to "all" is still treated as "My tasks"', function () {
+    givePersonalInAppRule($this->recipient, 'comment_added')->update(['scope' => 'all']);
+
+    postCommentAs($this, $this->management);
+
+    expect($this->recipient->fresh()->notifications()->count())->toBe(0);
+});
+
+test('"All tasks I can see" only counts in companies where the user is management', function () {
+    // Management in Org B, staff with department access in Org A (the
+    // task's company): can see the task, but isn't management there.
+    $orgB = Organization::create(['name' => 'Org B', 'slug' => 'org-b', 'accent_color' => '#534AB7']);
+    $user = staffMemberIn($this->orgA, $this->deptA);
+    OrgMember::create(['organization_id' => $orgB->id, 'user_id' => $user->id, 'role_id' => Role::where('slug', 'management')->first()->id]);
+    givePersonalInAppRule($user, 'comment_added')->update(['scope' => 'all']);
+
+    postCommentAs($this, $this->management);
+
+    expect($user->fresh()->notifications()->count())->toBe(0);
 });
