@@ -550,3 +550,87 @@ test('a comment email says "Comment by" its author', function () {
             && in_array('Comment by '.$this->management->name, $mail->introLines, true);
     });
 });
+
+function staffMemberIn(Organization $organization, ?Department $department = null): User
+{
+    $user = User::factory()->create();
+    OrgMember::create([
+        'organization_id' => $organization->id,
+        'user_id' => $user->id,
+        'role_id' => Role::where('slug', 'staff')->first()->id,
+    ]);
+
+    if ($department) {
+        AccessPermission::create([
+            'user_id' => $user->id,
+            'organization_id' => $organization->id,
+            'department_id' => $department->id,
+            'allowed' => true,
+        ]);
+    }
+
+    return $user;
+}
+
+test('a staff member of another company with a personal comment_added rule gets nothing for a comment on this company\'s task', function () {
+    $orgB = Organization::create(['name' => 'Org B', 'slug' => 'org-b', 'accent_color' => '#534AB7']);
+    $deptB = Department::create(['organization_id' => $orgB->id, 'name' => 'Marketing', 'color' => '#000000']);
+    $otherCompanyStaff = staffMemberIn($orgB, $deptB);
+    givePersonalInAppRule($otherCompanyStaff, 'comment_added');
+    givePersonalInAppRule($this->recipient, 'comment_added');
+
+    $this->actingAs($this->management)
+        ->postJson("/tasks/{$this->task->id}/comments", ['body' => 'Internal note'])
+        ->assertCreated();
+
+    expect($otherCompanyStaff->fresh()->notifications()->count())->toBe(0)
+        ->and($this->recipient->fresh()->notifications()->count())->toBe(1);
+});
+
+test('a staff member without access to the task\'s department gets nothing, one with access does', function () {
+    $otherDept = Department::create(['organization_id' => $this->orgA->id, 'name' => 'Sales', 'color' => '#000000']);
+    $noAccess = staffMemberIn($this->orgA, $otherDept);
+    givePersonalInAppRule($noAccess, 'task_status_changed');
+    givePersonalInAppRule($this->recipient, 'task_status_changed');
+
+    changeTaskStatus($this)->assertRedirect();
+
+    expect($noAccess->fresh()->notifications()->count())->toBe(0)
+        ->and($this->recipient->fresh()->notifications()->count())->toBe(1);
+});
+
+test('a subtask assignee without department access still hears about the task, as they can open it', function () {
+    $subtaskAssignee = staffMemberIn($this->orgA);
+    $this->task->subtasks()->create(['title' => 'Their part', 'assignee_id' => $subtaskAssignee->id]);
+    givePersonalInAppRule($subtaskAssignee, 'task_status_changed');
+
+    changeTaskStatus($this)->assertRedirect();
+
+    expect($subtaskAssignee->fresh()->notifications()->count())->toBe(1);
+});
+
+test('a team role rule for clients only reaches clients of the task\'s project', function () {
+    $otherProject = Project::create(['organization_id' => $this->orgA->id, 'name' => 'Project B', 'description' => 'd']);
+    $clientRole = Role::where('slug', 'client')->first()->id;
+
+    $ourClient = User::factory()->create();
+    OrgMember::create(['organization_id' => $this->orgA->id, 'user_id' => $ourClient->id, 'role_id' => $clientRole]);
+    $this->projectA->clients()->attach($ourClient->id);
+
+    $otherClient = User::factory()->create();
+    OrgMember::create(['organization_id' => $this->orgA->id, 'user_id' => $otherClient->id, 'role_id' => $clientRole]);
+    $otherProject->clients()->attach($otherClient->id);
+
+    NotificationSetting::create([
+        'owner_id' => $this->management->id,
+        'event_type' => 'task_status_changed',
+        'channel' => 'in_app',
+        'recipients' => ['type' => 'role', 'role' => 'client'],
+        'is_active' => true,
+    ]);
+
+    changeTaskStatus($this)->assertRedirect();
+
+    expect($ourClient->fresh()->notifications()->count())->toBe(1)
+        ->and($otherClient->fresh()->notifications()->count())->toBe(0);
+});

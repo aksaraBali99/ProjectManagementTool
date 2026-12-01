@@ -5,10 +5,14 @@ namespace App\Services;
 use App\Enums\NotificationChannel;
 use App\Enums\NotificationEventType;
 use App\Models\AuditLog;
+use App\Models\Comment;
 use App\Models\NotificationSetting;
+use App\Models\Subtask;
+use App\Models\Task;
 use App\Models\User;
 use App\Notifications\AuditEventDatabaseNotification;
 use App\Notifications\AuditEventMailNotification;
+use Illuminate\Support\Facades\Gate;
 
 /**
  * Turns an already-written AuditLog row into notification deliveries —
@@ -33,6 +37,12 @@ class AuditEventNotifier
             return;
         }
 
+        $task = $this->taskFor($auditLog);
+
+        if (! $task) {
+            return;
+        }
+
         // The actor's name goes into every message ("... by Budi Santoso"),
         // so the user is loaded once here rather than once per recipient.
         $auditLog->loadMissing('user');
@@ -48,13 +58,16 @@ class AuditEventNotifier
             fn (int $userId) => $userId !== $actorId,
         );
 
-        foreach ($candidateIds as $userId) {
-            $user = User::find($userId);
+        // SOL-0030: only people who can open the task hear about it, whatever
+        // rule (personal or team) included them. Asks the real
+        // TaskPolicy::view() rather than re-deriving it, so the company
+        // (view_tasks in the task's organization), department access,
+        // assignment and a client's own projects all count exactly as they
+        // do for opening the task.
+        $recipients = $candidateIds === [] ? collect() : User::whereIn('id', $candidateIds)->get()
+            ->filter(fn (User $user) => Gate::forUser($user)->allows('view', $task));
 
-            if (! $user) {
-                continue;
-            }
-
+        foreach ($recipients as $user) {
             $channels = $this->resolver->resolveChannels($user, $eventType, $auditLog);
 
             if (in_array(NotificationChannel::InApp->value, $channels, true)) {
@@ -65,6 +78,31 @@ class AuditEventNotifier
                 $user->notify(new AuditEventMailNotification($auditLog, $eventType->messageLabel()));
             }
         }
+    }
+
+    /**
+     * The task an audit row is about: the task itself, or the task of the
+     * subtask or comment. Null when it can't be found, and then nobody is
+     * notified; every action that maps to an event type is written while
+     * its row still exists. Looked up without the organization scope,
+     * which depends on whoever is signed in, and including deactivated
+     * tasks (comments on them still notify). Who may see it is decided
+     * per recipient in notify().
+     */
+    private function taskFor(AuditLog $auditLog): ?Task
+    {
+        $taskId = match ($auditLog->entity_type) {
+            'task' => $auditLog->entity_id,
+            'subtask' => Subtask::whereKey($auditLog->entity_id)->value('task_id'),
+            'comment' => Comment::whereKey($auditLog->entity_id)->value('task_id'),
+            default => null,
+        };
+
+        if ($taskId === null) {
+            return null;
+        }
+
+        return Task::withoutGlobalScope('organization')->withTrashed()->find($taskId);
     }
 
     private function matchEventType(AuditLog $auditLog): ?NotificationEventType
