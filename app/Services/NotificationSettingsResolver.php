@@ -3,9 +3,11 @@
 namespace App\Services;
 
 use App\Enums\NotificationEventType;
+use App\Enums\NotificationScope;
 use App\Models\AuditLog;
 use App\Models\NotificationSetting;
 use App\Models\User;
+use Illuminate\Support\Collection;
 
 /**
  * The single place that decides which channels (if any) a specific user
@@ -18,8 +20,11 @@ use App\Models\User;
  *    A user who muted an event stays muted even if an admin's broadcast
  *    rule would otherwise have included them — the admin rule only
  *    applies to users who never configured a personal preference for
- *    that event_type at all. Personal preferences are stored one row per
- *    channel (see NotificationSettingsController::updateMine()), so
+ *    that event_type at all. SOL-0030: one exception — an active personal
+ *    status, priority or comment rule covers only the tasks it reaches
+ *    (involvement, or the "All tasks I can see" scope); on any other task
+ *    admin rules decide for that user. Personal preferences are stored
+ *    one row per channel (see NotificationSettingsController::updateMine()), so
  *    "has a personal rule" means "has ANY row for this event_type with
  *    recipients null", not "has one for this specific channel".
  * 2. De-duplication — a user can match more than one admin broadcast
@@ -30,10 +35,16 @@ use App\Models\User;
 class NotificationSettingsResolver
 {
     /**
+     * $involvedUserIds is Task::involvedUserIds() for the task the event is
+     * about, worked out once by the caller for all recipients. Required so
+     * no caller can skip the "my tasks" limit on personal rules by
+     * accident.
+     *
+     * @param  list<int>  $involvedUserIds
      * @return list<string> resolved NotificationChannel values; empty
      *                      means this user should not be notified.
      */
-    public function resolveChannels(User $user, NotificationEventType $eventType, AuditLog $auditLog): array
+    public function resolveChannels(User $user, NotificationEventType $eventType, AuditLog $auditLog, array $involvedUserIds): array
     {
         $personalRows = NotificationSetting::where('owner_id', $user->id)
             ->where('event_type', $eventType->value)
@@ -52,7 +63,24 @@ class NotificationSettingsResolver
                 return [];
             }
 
-            return $personalRows->where('is_active', true)
+            $activeRows = $personalRows->where('is_active', true);
+
+            // Every channel switched off is an opt-out: nothing is sent and
+            // team rules stay blocked, whatever the task.
+            if ($activeRows->isEmpty()) {
+                return [];
+            }
+
+            // SOL-0030 (owner decisions, 2026-11-30): a personal status,
+            // priority or comment rule covers the tasks it reaches (see
+            // personalRuleReaches()); on any other task, team rules decide
+            // for this user, as if they had no personal rule.
+            if ($eventType !== NotificationEventType::TaskAssigned
+                && ! $this->personalRuleReaches($activeRows, $user, $auditLog, $involvedUserIds)) {
+                return $this->resolveAdminChannels($user, $eventType, $auditLog);
+            }
+
+            return $activeRows
                 ->pluck('channel')
                 ->map(fn ($channel) => $channel->value)
                 ->unique()
@@ -63,9 +91,34 @@ class NotificationSettingsResolver
         return $this->resolveAdminChannels($user, $eventType, $auditLog);
     }
 
-    public function shouldNotify(User $user, NotificationEventType $eventType, AuditLog $auditLog): bool
+    /**
+     * SOL-0030: whether a personal status, priority or comment rule covers
+     * this task. Always when the user is involved in it ("My tasks":
+     * assigned, a subtask, a comment of theirs or a mention). Also, when
+     * the rule's scope is "All tasks I can see", for super admins, owners
+     * and management in the task's company; anyone else is treated as "My
+     * tasks" whatever the row says. Whether they may see the task at all is
+     * checked before this (AuditEventNotifier).
+     *
+     * @param  Collection<int, NotificationSetting>  $activeRows
+     * @param  list<int>  $involvedUserIds
+     */
+    private function personalRuleReaches(Collection $activeRows, User $user, AuditLog $auditLog, array $involvedUserIds): bool
     {
-        return $this->resolveChannels($user, $eventType, $auditLog) !== [];
+        if (in_array($user->id, $involvedUserIds, true)) {
+            return true;
+        }
+
+        return $activeRows->contains(fn (NotificationSetting $row) => $row->scope === NotificationScope::All)
+            && $user->isManagementOrAboveIn((int) $auditLog->organization_id);
+    }
+
+    /**
+     * @param  list<int>  $involvedUserIds
+     */
+    public function shouldNotify(User $user, NotificationEventType $eventType, AuditLog $auditLog, array $involvedUserIds): bool
+    {
+        return $this->resolveChannels($user, $eventType, $auditLog, $involvedUserIds) !== [];
     }
 
     /**
