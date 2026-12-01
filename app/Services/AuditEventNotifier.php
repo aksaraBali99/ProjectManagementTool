@@ -29,7 +29,13 @@ class AuditEventNotifier
 {
     public function __construct(private readonly NotificationSettingsResolver $resolver) {}
 
-    public function notify(AuditLog $auditLog): void
+    /**
+     * @param  list<int>  $excludeUserIds  people to leave out of this event's
+     *                                     notifications on top of the usual rules: SOL-0030, those a
+     *                                     new comment mentions, who get the mention notification instead
+     *                                     (CommentObserver::created()).
+     */
+    public function notify(AuditLog $auditLog, array $excludeUserIds = []): void
     {
         $eventTypes = $this->matchEventTypes($auditLog);
 
@@ -53,10 +59,11 @@ class AuditEventNotifier
         // reaches the new assignee (see NotificationSettingsResolver), so
         // when the new assignee made the change, no one is left.
         $actorId = (int) $auditLog->user_id;
+        $excludeUserIds = array_map('intval', $excludeUserIds);
         $candidateIds = collect($eventTypes)
             ->flatMap(fn (NotificationEventType $eventType) => $this->candidateUserIds($eventType, $auditLog))
             ->unique()
-            ->reject(fn (int $userId) => $userId === $actorId)
+            ->reject(fn (int $userId) => $userId === $actorId || in_array($userId, $excludeUserIds, true))
             ->values()
             ->all();
 

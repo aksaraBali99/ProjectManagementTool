@@ -23,7 +23,9 @@ class CommentObserver
 
     public function created(Comment $comment): void
     {
-        $this->log($comment, 'comment.created', ['body' => $comment->body]);
+        // SOL-0030: whoever the new comment mentions gets the mention
+        // notification instead of "Comment added" (CommentController::store()).
+        $this->log($comment, 'comment.created', ['body' => $comment->body], $comment->pendingMentionIds);
     }
 
     public function updated(Comment $comment): void
@@ -43,7 +45,10 @@ class CommentObserver
         $this->log($comment, 'comment.deleted', ['body' => $comment->body]);
     }
 
-    private function log(Comment $comment, string $action, array $changes = []): void
+    /**
+     * @param  list<int>  $excludeUserIds  people this event's notification leaves out
+     */
+    private function log(Comment $comment, string $action, array $changes = [], array $excludeUserIds = []): void
     {
         if (! auth()->check()) {
             return;
@@ -60,7 +65,7 @@ class CommentObserver
         ]);
 
         if (! $this->shouldSuppressNotification()) {
-            $this->notifier->notify($auditLog);
+            $this->notifier->notify($auditLog, excludeUserIds: $excludeUserIds);
         }
     }
 }

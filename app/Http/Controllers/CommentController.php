@@ -102,13 +102,22 @@ class CommentController extends Controller
         // guesses what mentioned_user_ids says, for a reply or a
         // top-level comment alike - both go through the exact same
         // syncMentions() call below.
-        $comment = $task->comments()->create([
+        //
+        // SOL-0030: the mentions are worked out before saving, so the
+        // comment's own "Comment added" notification (sent as it's saved,
+        // by CommentObserver) leaves them out: a mentioned person gets one
+        // notification, the mention, not both.
+        $mentionIds = $this->eligibleMentionIds($task, $data['mentioned_user_ids'] ?? [], auth()->id(), auth()->user());
+
+        $comment = $task->comments()->make([
             'user_id' => auth()->id(),
             'parent_comment_id' => $parentCommentId,
             'body' => $body,
         ]);
+        $comment->pendingMentionIds = $mentionIds;
+        $comment->save();
 
-        $this->syncMentions($comment, $task, $data['mentioned_user_ids'] ?? [], auth()->user());
+        $this->syncMentions($comment, $task, $mentionIds, auth()->user());
 
         return response()->json([
             'comment' => [
@@ -223,35 +232,23 @@ class CommentController extends Controller
     }
 
     /**
-     * Validates the submitted mention IDs against who's actually eligible
-     * for this task — Task::viewableUsers(), the exact set of people who
-     * could pass TaskPolicy::view() for this task, NOT the broader
-     * project_staff/project_clients "assignable to this project" set
-     * ValidatesTaskAssignment answers. Those two used to be treated as
-     * the same thing here, which was a real permission leak: a staff
-     * member attached to the project but lacking department access to
-     * this specific task could be mentioned into (and notified about) a
-     * task they can't actually open. Then syncs the pivot and notifies
-     * only newly attached rows. sync()'s 'attached' list is what makes
-     * "mention the same person twice" and "re-save an unchanged mention
-     * on edit" both notify at most once — a dedupe already handled by the
-     * pivot itself, not something this method needs to track separately.
+     * Keeps only the eligible mention IDs (eligibleMentionIds(); store()
+     * has already filtered them, so there it changes nothing), then syncs
+     * the pivot and notifies only newly attached
+     * rows. sync()'s 'attached' list is what makes "mention the same person
+     * twice" and "re-save an unchanged mention on edit" both notify at most
+     * once — a dedupe already handled by the pivot itself, not something
+     * this method needs to track separately.
      *
      * $actor is whoever is saving the comment: its author when posting,
      * but possibly an owner or super admin editing someone else's comment
-     * (CommentPolicy::update()). SOL-0030: the notification names them,
-     * not the comment's author, and neither of them is notified.
+     * (CommentPolicy::update()). SOL-0030: the notification names them.
+     *
+     * @param  array<int, mixed>  $mentionedIds
      */
     private function syncMentions(Comment $comment, Task $task, array $mentionedIds, User $actor): void
     {
-        $viewableUserIds = $task->viewableUsers()->pluck('id')->all();
-
-        $eligibleIds = collect($mentionedIds)
-            ->map(fn ($id) => (int) $id)
-            ->unique()
-            ->filter(fn ($id) => $id !== $comment->user_id && $id !== $actor->id && in_array($id, $viewableUserIds, true))
-            ->values()
-            ->all();
+        $eligibleIds = $this->eligibleMentionIds($task, $mentionedIds, $comment->user_id, $actor);
 
         $result = $comment->mentionedUsers()->sync($eligibleIds);
 
@@ -262,6 +259,36 @@ class CommentController extends Controller
         User::whereIn('id', $result['attached'])->get()->each(
             fn (User $user) => $user->notify(new MentionedInCommentNotification($task, $actor))
         );
+    }
+
+    /**
+     * Validates the submitted mention IDs against who's actually eligible
+     * for this task — Task::viewableUsers(), the exact set of people who
+     * could pass TaskPolicy::view() for this task, NOT the broader
+     * project_staff/project_clients "assignable to this project" set
+     * ValidatesTaskAssignment answers. Those two used to be treated as
+     * the same thing here, which was a real permission leak: a staff
+     * member attached to the project but lacking department access to
+     * this specific task could be mentioned into (and notified about) a
+     * task they can't actually open. Neither the comment's author nor
+     * $actor, whoever is saving it (SOL-0030), is ever mentioned.
+     *
+     * SOL-0030: split out of syncMentions() so store() can know who will
+     * be mentioned before the comment is saved.
+     *
+     * @param  array<int, mixed>  $mentionedIds
+     * @return list<int>
+     */
+    private function eligibleMentionIds(Task $task, array $mentionedIds, int $authorId, User $actor): array
+    {
+        $viewableUserIds = $task->viewableUsers()->pluck('id')->all();
+
+        return collect($mentionedIds)
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->filter(fn ($id) => $id !== $authorId && $id !== $actor->id && in_array($id, $viewableUserIds, true))
+            ->values()
+            ->all();
     }
 
     /**

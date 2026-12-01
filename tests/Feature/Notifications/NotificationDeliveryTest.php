@@ -1023,3 +1023,103 @@ test('a comment notification names the task alone, then the comment, so its text
         // entity_label (and the email subject) keep the comment's snippet.
         ->and($data['entity_label'])->toBe($this->task->fresh()->display_title.' › Looks good to me');
 });
+
+// --- SOL-0030: one notification when a user is mentioned -------------------
+
+/** Posts a comment as $author that mentions $mentioned (users eligible for the task). */
+function postCommentMentioning($test, User $author, array $mentioned, string $body = 'Please have a look')
+{
+    return $test->actingAs($author)->postJson("/tasks/{$test->task->id}/comments", [
+        'body' => $body.' '.collect($mentioned)->map(fn (User $user) => '@'.$user->name)->implode(' '),
+        'mentioned_user_ids' => collect($mentioned)->pluck('id')->all(),
+    ])->assertCreated();
+}
+
+/** A staff member who can see the test task, so they can be mentioned on it. */
+function mentionableStaff($test): User
+{
+    $user = staffMemberIn($test->orgA, $test->deptA);
+    $test->projectA->staff()->attach($user->id);
+
+    return $user;
+}
+
+test('an involved user mentioned in a new comment gets only the mention, not also "Comment added"', function () {
+    $this->projectA->staff()->attach($this->recipient->id);
+    givePersonalInAppRule($this->recipient, 'comment_added');
+    involveInTask($this, $this->recipient);
+
+    postCommentMentioning($this, $this->management, [$this->recipient]);
+
+    $messages = notificationMessages($this->recipient);
+    expect($messages)->toHaveCount(1)
+        ->and($messages[0])->toStartWith($this->management->name.' mentioned you in task ');
+});
+
+test('an involved user who isn\'t mentioned still gets "Comment added"', function () {
+    $mentioned = mentionableStaff($this);
+    $other = mentionableStaff($this);
+    givePersonalInAppRule($other, 'comment_added');
+    involveInTask($this, $other);
+
+    postCommentMentioning($this, $this->management, [$mentioned]);
+
+    $messages = notificationMessages($other);
+    expect($messages)->toHaveCount(1)
+        ->and($messages[0])->toStartWith('Comment added by '.$this->management->name.': ');
+});
+
+test('a user covered by a team comment_added rule who is mentioned gets only the mention', function () {
+    $mentioned = mentionableStaff($this);
+    $bystander = mentionableStaff($this);
+    NotificationSetting::create([
+        'owner_id' => $this->management->id,
+        'event_type' => 'comment_added',
+        'channel' => 'in_app',
+        'recipients' => ['type' => 'role', 'role' => 'staff'],
+        'is_active' => true,
+    ]);
+
+    postCommentMentioning($this, $this->management, [$mentioned]);
+
+    expect(notificationMessages($mentioned))->toHaveCount(1)
+        ->and(notificationMessages($mentioned)[0])->toStartWith($this->management->name.' mentioned you in task ')
+        // The team rule still reaches everyone it names who isn't mentioned.
+        ->and(notificationMessages($bystander))->toHaveCount(1)
+        ->and(notificationMessages($bystander)[0])->toStartWith('Comment added by ');
+});
+
+test('a first mention makes the user involved: only the mention for that comment, then "Comment added" for the next', function () {
+    // Not otherwise involved, and a personal "My tasks" comment_added rule.
+    $user = mentionableStaff($this);
+    givePersonalInAppRule($user, 'comment_added');
+    $other = mentionableStaff($this);
+
+    postCommentMentioning($this, $this->management, [$user], 'Comment one');
+    expect(notificationMessages($user))->toHaveCount(1)
+        ->and(notificationMessages($user)[0])->toStartWith($this->management->name.' mentioned you in task ');
+
+    postCommentAs($this, $other, 'Comment two');
+
+    $messages = notificationMessages($user);
+    expect($messages)->toHaveCount(2)
+        ->and(collect($messages)->filter(fn ($message) => str_starts_with($message, 'Comment added by '.$other->name.': ')))->toHaveCount(1);
+});
+
+test('editing a comment to add a mention sends only the mention, as before', function () {
+    $this->projectA->staff()->attach($this->recipient->id);
+    givePersonalInAppRule($this->recipient, 'comment_added');
+    involveInTask($this, $this->recipient);
+
+    $comment = postCommentAs($this, $this->management, 'No mention yet')->json('comment');
+    expect(notificationMessages($this->recipient))->toHaveCount(1);
+
+    $this->actingAs($this->management)->putJson("/comments/{$comment['id']}", [
+        'body' => 'Now mentioning @'.$this->recipient->name,
+        'mentioned_user_ids' => [$this->recipient->id],
+    ])->assertOk();
+
+    $messages = notificationMessages($this->recipient);
+    expect($messages)->toHaveCount(2)
+        ->and(collect($messages)->filter(fn ($message) => str_contains($message, 'mentioned you in task')))->toHaveCount(1);
+});
