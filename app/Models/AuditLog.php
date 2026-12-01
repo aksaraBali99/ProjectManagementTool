@@ -140,12 +140,13 @@ class AuditLog extends Model
     public const NOTIFICATION_PREVIEW_LENGTH = 200;
 
     /**
-     * SOL-0030: what an in-app notification's message calls the record. A
-     * comment by its task alone ("BGS-0012 Fix invoice PDF layout"), since
-     * the message goes on to show the comment's preview and the snippet in
+     * SOL-0030: what a notification (the in-app message, the email's
+     * subject and label line) calls the record. A comment by its task
+     * alone ("BGS-0012 Fix invoice PDF layout"), since the notification
+     * goes on to show the comment's preview and the snippet in
      * entityLabel() would repeat it; anything else, or a comment whose
      * task is gone, by entityLabel(). entityLabel() itself (the Audit
-     * Trail, data['entity_label'], the email subject) is unchanged.
+     * Trail, the in-app data['entity_label']) is unchanged.
      */
     public function notificationLabel(): string
     {
@@ -172,13 +173,18 @@ class AuditLog extends Model
      */
     public function notificationSummary(): string
     {
-        if ($this->entity_type !== 'comment') {
+        $body = $this->getAttribute('changes')['body'] ?? null;
+
+        // Only a posted comment stores its body as plain text; an edited
+        // one stores an old/new pair, and anything else has no body.
+        if ($this->action !== 'comment.created' || ! is_string($body)) {
             return $this->describeChanges();
         }
 
-        $body = (string) ($this->getAttribute('changes')['body'] ?? '');
+        $text = Str::squish(RichText::plainText($body));
 
-        return Str::limit(Str::squish(RichText::plainText($body)), self::NOTIFICATION_PREVIEW_LENGTH);
+        // A comment of only an image or attachment has no text to show.
+        return $text === '' ? '(no text)' : Str::limit($text, self::NOTIFICATION_PREVIEW_LENGTH);
     }
 
     /** A subtask's or comment's task, deactivated ones included. */
