@@ -36,11 +36,16 @@ class AuditEventMailNotification extends Notification implements ShouldQueue
         // sending, not as of the event: a task moved in between shows its
         // new code.
         $entityLabel = $this->auditLog->entityLabel();
+        // SOL-0030: who made the change. A comment is "Comment by", the
+        // rest "Changed by".
+        $actorName = $this->auditLog->actorName();
+        $actorLine = ($this->auditLog->entity_type === 'comment' ? 'Comment by ' : 'Changed by ').$actorName;
 
         $message = (new MailMessage)
-            ->subject($this->eventLabel.': '.$entityLabel)
+            ->subject($this->eventLabel.' by '.$actorName.': '.$entityLabel)
             ->line($this->eventLabel)
             ->line($entityLabel)
+            ->line($actorLine)
             ->line($this->auditLog->describeChanges());
 
         if ($link = $this->auditLog->linkUrl()) {

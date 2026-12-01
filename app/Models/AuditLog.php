@@ -69,6 +69,16 @@ class AuditLog extends Model
     }
 
     /**
+     * Who made the change, as notifications name them ("Task status
+     * changed by Budi Santoso: ..."). "Someone" when the row has no user
+     * or that user no longer exists.
+     */
+    public function actorName(): string
+    {
+        return $this->user?->name ?? 'Someone';
+    }
+
+    /**
      * Null for the overwhelming majority of rows — only set on entries
      * produced by a bulk Import commit, matched by the UUID string stored
      * in both this column and changes['import_batch_id'].

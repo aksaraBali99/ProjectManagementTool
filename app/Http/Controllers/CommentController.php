@@ -254,8 +254,10 @@ class CommentController extends Controller
             return;
         }
 
+        $author = $comment->user;
+
         User::whereIn('id', $result['attached'])->get()->each(
-            fn (User $user) => $user->notify(new MentionedInCommentNotification($task))
+            fn (User $user) => $user->notify(new MentionedInCommentNotification($task, $author))
         );
     }
 

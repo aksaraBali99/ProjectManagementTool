@@ -484,3 +484,69 @@ test('a team role rule that includes the actor\'s role does not notify the actor
     expect($this->management->fresh()->notifications()->count())->toBe(0)
         ->and($otherManager->fresh()->notifications()->count())->toBe(1);
 });
+
+test('the in-app notification stores who made the change and names them in the message', function () {
+    givePersonalInAppRule($this->recipient, 'task_status_changed');
+
+    changeTaskStatus($this)->assertRedirect();
+
+    $data = $this->recipient->fresh()->notifications()->first()->data;
+    expect($data['actor_id'])->toBe($this->management->id)
+        ->and($data['actor_name'])->toBe($this->management->name)
+        ->and($data['message'])->toStartWith('Task status changed by '.$this->management->name.': ');
+});
+
+test('an assignment notification reads "Task assigned to you by" whoever assigned it', function () {
+    $this->projectA->staff()->attach($this->recipient->id);
+    givePersonalTaskAssignedRule($this->recipient);
+
+    assignExistingTask($this, $this->management, $this->recipient->id)->assertRedirect();
+
+    $data = $this->recipient->fresh()->notifications()->first()->data;
+    expect($data['actor_name'])->toBe($this->management->name)
+        ->and($data['message'])->toStartWith('Task assigned to you by '.$this->management->name.': ');
+});
+
+test('the email names who made the change in its subject and body', function () {
+    Notification::fake();
+
+    NotificationSetting::create([
+        'owner_id' => $this->recipient->id,
+        'event_type' => 'task_status_changed',
+        'channel' => 'email',
+        'recipients' => null,
+        'is_active' => true,
+    ]);
+
+    changeTaskStatus($this)->assertRedirect();
+
+    Notification::assertSentTo($this->recipient, function (AuditEventMailNotification $notification) {
+        $mail = $notification->toMail($this->recipient);
+
+        return str_starts_with($mail->subject, 'Task status changed by '.$this->management->name.': ')
+            && in_array('Changed by '.$this->management->name, $mail->introLines, true);
+    });
+});
+
+test('a comment email says "Comment by" its author', function () {
+    Notification::fake();
+
+    NotificationSetting::create([
+        'owner_id' => $this->recipient->id,
+        'event_type' => 'comment_added',
+        'channel' => 'email',
+        'recipients' => null,
+        'is_active' => true,
+    ]);
+
+    $this->actingAs($this->management)
+        ->postJson("/tasks/{$this->task->id}/comments", ['body' => 'Looks good'])
+        ->assertCreated();
+
+    Notification::assertSentTo($this->recipient, function (AuditEventMailNotification $notification) {
+        $mail = $notification->toMail($this->recipient);
+
+        return str_starts_with($mail->subject, 'Comment added by '.$this->management->name.': ')
+            && in_array('Comment by '.$this->management->name, $mail->introLines, true);
+    });
+});

@@ -81,7 +81,7 @@ test('mentioning a project member in a comment notifies them once, even if menti
     Notification::assertSentToTimes($mentioned, MentionedInCommentNotification::class, 1);
 });
 
-test('the mention notification links to the task edit page and names the task', function () {
+test('the mention notification links to the task edit page and names the task and who mentioned them', function () {
     Notification::fake();
     $mentioned = makeProjectMember($this->projectA, $this->deptA);
 
@@ -94,7 +94,9 @@ test('the mention notification links to the task edit page and names the task', 
         $data = $notification->toDatabase($notification);
 
         // task #118 phase 4: the task's code before the quoted title.
-        return $data['message'] === 'You are mentioned in task '.$this->task->fresh()->code.' "Ship the launch page".'
+        return $data['message'] === $this->management->name.' mentioned you in task '.$this->task->fresh()->code.' "Ship the launch page".'
+            && $data['actor_id'] === $this->management->id
+            && $data['actor_name'] === $this->management->name
             && $data['link'] === route('tasks.edit', $this->task->id);
     });
 });
