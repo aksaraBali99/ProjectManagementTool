@@ -130,7 +130,7 @@ class NotificationSettingsResolver
      * The assignee_id an assignment/reassignment audit row's changes
      * resolved to, regardless of whether it came from a plain created()
      * snapshot (raw scalar) or an updated() diff (['old' => .., 'new' =>
-     * ..]) — shared with AuditEventNotifier's self-assignment check so
+     * ..]) — shared with AuditEventNotifier's "all" recipients handling so
      * both read the same shape the same way.
      */
     public function newAssigneeId(AuditLog $auditLog): ?int

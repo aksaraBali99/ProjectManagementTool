@@ -429,3 +429,58 @@ test('self-assignment still sends nothing even with an active team "everyone" ta
 
     expect($this->management->fresh()->notifications()->count())->toBe(0);
 });
+
+function givePersonalInAppRule(User $user, string $eventType)
+{
+    return NotificationSetting::create([
+        'owner_id' => $user->id,
+        'event_type' => $eventType,
+        'channel' => 'in_app',
+        'recipients' => null,
+        'is_active' => true,
+    ]);
+}
+
+test('a user who changes a task status is not notified about their own change, but another user with the same rule is', function () {
+    givePersonalInAppRule($this->management, 'task_status_changed');
+    givePersonalInAppRule($this->recipient, 'task_status_changed');
+
+    changeTaskStatus($this)->assertRedirect();
+
+    expect($this->management->fresh()->notifications()->count())->toBe(0)
+        ->and($this->recipient->fresh()->notifications()->count())->toBe(1);
+});
+
+test('the author of a comment is not notified about their own comment, but another user with the same rule is', function () {
+    givePersonalInAppRule($this->management, 'comment_added');
+    givePersonalInAppRule($this->recipient, 'comment_added');
+
+    $this->actingAs($this->management)
+        ->postJson("/tasks/{$this->task->id}/comments", ['body' => 'Status update from me'])
+        ->assertCreated();
+
+    expect($this->management->fresh()->notifications()->count())->toBe(0)
+        ->and($this->recipient->fresh()->notifications()->count())->toBe(1);
+});
+
+test('a team role rule that includes the actor\'s role does not notify the actor, only the others in that role', function () {
+    $otherManager = User::factory()->create();
+    OrgMember::create([
+        'organization_id' => $this->orgA->id,
+        'user_id' => $otherManager->id,
+        'role_id' => Role::where('slug', 'management')->first()->id,
+    ]);
+
+    NotificationSetting::create([
+        'owner_id' => $this->management->id,
+        'event_type' => 'task_status_changed',
+        'channel' => 'in_app',
+        'recipients' => ['type' => 'role', 'role' => 'management'],
+        'is_active' => true,
+    ]);
+
+    changeTaskStatus($this)->assertRedirect();
+
+    expect($this->management->fresh()->notifications()->count())->toBe(0)
+        ->and($otherManager->fresh()->notifications()->count())->toBe(1);
+});
