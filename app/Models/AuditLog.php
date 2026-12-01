@@ -136,6 +136,51 @@ class AuditLog extends Model
         return $parent === null ? $own : $parent->display_title.' › '.$own;
     }
 
+    /** SOL-0030: how many characters of a comment a notification shows. */
+    public const NOTIFICATION_PREVIEW_LENGTH = 200;
+
+    /**
+     * SOL-0030: what an in-app notification's message calls the record. A
+     * comment by its task alone ("BGS-0012 Fix invoice PDF layout"), since
+     * the message goes on to show the comment's preview and the snippet in
+     * entityLabel() would repeat it; anything else, or a comment whose
+     * task is gone, by entityLabel(). entityLabel() itself (the Audit
+     * Trail, data['entity_label'], the email subject) is unchanged.
+     */
+    public function notificationLabel(): string
+    {
+        if ($this->entity_type === 'comment' && ($comment = Comment::find($this->entity_id))) {
+            $task = $this->parentTask($comment);
+
+            if ($task !== null) {
+                return $task->display_title;
+            }
+        }
+
+        return $this->entityLabel();
+    }
+
+    /**
+     * SOL-0030: what a notification (in-app or email) says changed. For a
+     * comment, a short preview of it: its first NOTIFICATION_PREVIEW_LENGTH
+     * characters of plain text, on one line, ending in "..." when cut. Read
+     * from this row, so it's the text as posted, even for a queued email
+     * sent after an edit. Comments can be up to 200,000 characters, and
+     * every recipient's row and email used to carry all of it. Anything
+     * else: describeChanges(), unchanged, which is also what the Audit
+     * Trail still shows for comments in full.
+     */
+    public function notificationSummary(): string
+    {
+        if ($this->entity_type !== 'comment') {
+            return $this->describeChanges();
+        }
+
+        $body = (string) ($this->getAttribute('changes')['body'] ?? '');
+
+        return Str::limit(Str::squish(RichText::plainText($body)), self::NOTIFICATION_PREVIEW_LENGTH);
+    }
+
     /** A subtask's or comment's task, deactivated ones included. */
     private function parentTask(Subtask|Comment $record): ?Task
     {

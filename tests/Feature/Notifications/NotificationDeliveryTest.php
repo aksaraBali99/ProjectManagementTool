@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\AccessPermission;
+use App\Models\AuditLog;
 use App\Models\Comment;
 use App\Models\Department;
 use App\Models\NotificationSetting;
@@ -13,6 +14,7 @@ use App\Models\Task;
 use App\Models\User;
 use App\Notifications\AuditEventDatabaseNotification;
 use App\Notifications\AuditEventMailNotification;
+use App\Support\RichText;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Support\Facades\Notification;
@@ -970,4 +972,54 @@ test('a new assignee who switched off assignment alerts but watches status chang
 
     expect(notificationMessages($this->recipient))->toHaveCount(1)
         ->and(notificationMessages($this->recipient)[0])->toStartWith('Task status changed by ');
+});
+
+// --- SOL-0030: a short comment preview -------------------------------------
+
+test('a long comment shows only a short preview in the in-app notification and the email', function () {
+    givePersonalInAppRule($this->recipient, 'comment_added');
+    NotificationSetting::create(['owner_id' => $this->recipient->id, 'event_type' => 'comment_added', 'channel' => 'email', 'recipients' => null, 'is_active' => true]);
+    involveInTask($this, $this->recipient);
+    $longComment = 'Start of the long comment. '.str_repeat('More detail here. ', 280);
+    expect(mb_strlen($longComment))->toBeGreaterThan(5000);
+
+    Notification::fake();
+    postCommentAs($this, $this->management, $longComment);
+
+    Notification::assertSentTo($this->recipient, AuditEventDatabaseNotification::class, function ($notification) {
+        $message = $notification->toDatabase($this->recipient)['message'];
+
+        return mb_strlen($message) < 400
+            && str_ends_with($message, '...')
+            && str_contains($message, '— Start of the long comment. More detail here.');
+    });
+    Notification::assertSentTo($this->recipient, AuditEventMailNotification::class, function ($notification) {
+        $lastLine = last($notification->toMail($this->recipient)->introLines);
+
+        return mb_strlen($lastLine) <= AuditLog::NOTIFICATION_PREVIEW_LENGTH + 3
+            && str_starts_with($lastLine, 'Start of the long comment.')
+            && str_ends_with($lastLine, '...');
+    });
+});
+
+test('the audit trail still keeps and shows the whole comment', function () {
+    $longComment = 'Start of the long comment. '.str_repeat('More detail here. ', 280);
+
+    postCommentAs($this, $this->management, $longComment);
+
+    $entry = AuditLog::where('action', 'comment.created')->latest('id')->firstOrFail();
+    expect(mb_strlen(RichText::plainText($entry->changes['body'])))->toBeGreaterThan(5000)
+        ->and($entry->describeChanges())->toContain(trim(str_repeat('More detail here. ', 280)));
+});
+
+test('a comment notification names the task alone, then the comment, so its text isn\'t shown twice', function () {
+    givePersonalInAppRule($this->recipient, 'comment_added');
+    involveInTask($this, $this->recipient);
+
+    postCommentAs($this, $this->management, 'Looks good to me');
+
+    $data = $this->recipient->fresh()->notifications()->latest()->first()->data;
+    expect($data['message'])->toBe('Comment added by '.$this->management->name.': '.$this->task->fresh()->display_title.' — Looks good to me')
+        // entity_label (and the email subject) keep the comment's snippet.
+        ->and($data['entity_label'])->toBe($this->task->fresh()->display_title.' › Looks good to me');
 });

@@ -53,7 +53,8 @@ class AuditEventMailNotification extends Notification implements ShouldQueue
             ->line($this->eventLabel)
             ->line($entityLabel)
             ->line($actorLine)
-            ->line($this->auditLog->describeChanges());
+            // SOL-0030: a comment's short preview, not its whole text.
+            ->line($this->auditLog->notificationSummary());
 
         if ($link = $this->auditLog->linkUrl()) {
             $message->action('View task', $link);
