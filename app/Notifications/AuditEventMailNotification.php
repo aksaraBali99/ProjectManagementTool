@@ -30,6 +30,10 @@ class AuditEventMailNotification extends Notification implements ShouldQueue
         public readonly string $eventLabel,
     ) {
         $this->actorName = $auditLog->actorName();
+        // SOL-0030: a new comment is saved inside a transaction with its
+        // mentions (CommentController::store()); queue the email only once
+        // that commits, so a rolled-back comment never sends one.
+        $this->afterCommit();
     }
 
     public function via($notifiable): array

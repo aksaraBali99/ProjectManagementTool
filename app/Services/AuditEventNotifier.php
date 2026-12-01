@@ -29,7 +29,13 @@ class AuditEventNotifier
 {
     public function __construct(private readonly NotificationSettingsResolver $resolver) {}
 
-    public function notify(AuditLog $auditLog): void
+    /**
+     * @param  list<int>  $inAppExcludeUserIds  people to leave out of this
+     *                                          event's in-app notification only (their email, if any, still
+     *                                          goes): SOL-0030, those a new comment mentions, whose bell gets
+     *                                          the mention notification instead (CommentObserver::created()).
+     */
+    public function notify(AuditLog $auditLog, array $inAppExcludeUserIds = []): void
     {
         $eventTypes = $this->matchEventTypes($auditLog);
 
@@ -53,6 +59,7 @@ class AuditEventNotifier
         // reaches the new assignee (see NotificationSettingsResolver), so
         // when the new assignee made the change, no one is left.
         $actorId = (int) $auditLog->user_id;
+        $inAppExcludeUserIds = array_map('intval', $inAppExcludeUserIds);
         $candidateIds = collect($eventTypes)
             ->flatMap(fn (NotificationEventType $eventType) => $this->candidateUserIds($eventType, $auditLog))
             ->unique()
@@ -90,7 +97,7 @@ class AuditEventNotifier
                 }
             }
 
-            if (isset($labels[NotificationChannel::InApp->value])) {
+            if (isset($labels[NotificationChannel::InApp->value]) && ! in_array($user->id, $inAppExcludeUserIds, true)) {
                 $user->notify(new AuditEventDatabaseNotification($auditLog, $labels[NotificationChannel::InApp->value]));
             }
 

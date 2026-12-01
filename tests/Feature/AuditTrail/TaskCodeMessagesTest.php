@@ -178,15 +178,15 @@ test('the in-app notification carries the code in its label and message', functi
         ->and(substr_count($data['message'], 'BGS-0001'))->toBe(1);
 });
 
-test('the @mention notification names the task by code, the title in quotes', function () {
-    $data = (new MentionedInCommentNotification($this->task->fresh(), $this->owner))->toDatabase($this->staff);
+test('the @mention notification names the task by code, the title in quotes, then the comment\'s preview', function () {
+    $data = (new MentionedInCommentNotification($this->task->fresh(), $this->owner, 'Please check the totals'))->toDatabase($this->staff);
 
-    expect($data['message'])->toBe($this->owner->name.' mentioned you in task BGS-0001 "Fix invoice PDF layout".');
+    expect($data['message'])->toBe($this->owner->name.' mentioned you in task BGS-0001 "Fix invoice PDF layout": Please check the totals');
 
     // Without a code (SQLite keeps the column nullable): the title alone.
     DB::table('tasks')->where('id', $this->task->id)->update(['task_number' => null]);
-    expect((new MentionedInCommentNotification($this->task->fresh(), $this->owner))->toDatabase($this->staff)['message'])
-        ->toBe($this->owner->name.' mentioned you in task "Fix invoice PDF layout".');
+    expect((new MentionedInCommentNotification($this->task->fresh(), $this->owner, 'Please check the totals'))->toDatabase($this->staff)['message'])
+        ->toBe($this->owner->name.' mentioned you in task "Fix invoice PDF layout": Please check the totals');
 });
 
 test('a notification with no user behind the change names "Someone"', function () {
@@ -195,7 +195,7 @@ test('a notification with no user behind the change names "Someone"', function (
 
     $data = (new AuditEventDatabaseNotification($entry, 'Task status changed'))->toDatabase($this->staff);
     $mail = (new AuditEventMailNotification($entry, 'Task status changed'))->toMail($this->staff);
-    $mention = (new MentionedInCommentNotification($this->task->fresh(), null))->toDatabase($this->staff);
+    $mention = (new MentionedInCommentNotification($this->task->fresh(), null, 'A comment'))->toDatabase($this->staff);
 
     expect($data['actor_id'])->toBeNull()
         ->and($data['message'])->toStartWith('Task status changed by Someone: ')

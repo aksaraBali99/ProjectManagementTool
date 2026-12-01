@@ -38,6 +38,17 @@ class Comment extends Model
     /** The message for a comment over MAX_BODY_LENGTH. */
     public const TOO_LONG_MESSAGE = 'This comment is too long to save. Split it into several comments.';
 
+    /**
+     * SOL-0030: who a new comment is about to mention, set by
+     * CommentController::store() before saving it. CommentObserver::created()
+     * leaves them out of the "Comment added" notification, since each gets
+     * the more specific mention notification instead. A declared property,
+     * not an attribute: it's never saved or serialized.
+     *
+     * @var list<int>
+     */
+    public array $pendingMentionIds = [];
+
     public function task(): BelongsTo
     {
         return $this->belongsTo(Task::class);
