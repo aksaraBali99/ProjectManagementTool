@@ -1,5 +1,6 @@
 import { Video } from './video-extension.js';
 import { ResizableNodeView, mergeAttributes } from '@tiptap/core';
+import { pixelSize } from './media-size.js';
 
 // Unlike resizable-image.js, there's no official @tiptap/extension-video to
 // extend — Video (video-extension.js) is this app's own plain node. What
@@ -79,18 +80,38 @@ export const ResizableVideo = Video.extend({
 
             thumb.append(video, playIcon);
 
-            function syncSize() {
-                const width = node.attrs.width;
-                const height = node.attrs.height;
+            // SOL-0033: width + aspect-ratio, height auto — never a fixed px
+            // height. .video-thumb's max-width: 100% caps the width at the
+            // column's edge; a fixed height then stayed, so the box (and
+            // the size saved on release) went out of shape. Shared with
+            // video-thumbnail.js's read-only thumbnail.
+            //
+            // A width with no height (pasted <video width="600">) keeps that
+            // width, in the default 16:9 shape. Only plain positive numbers
+            // count as sizes.
+            function applyThumbSize(rawWidth, rawHeight) {
+                const width = pixelSize(rawWidth);
+                const height = pixelSize(rawHeight);
                 if (width && height) {
                     thumb.setAttribute('data-has-size', '');
                     thumb.style.width = width + 'px';
-                    thumb.style.height = height + 'px';
+                    thumb.style.aspectRatio = width + ' / ' + height;
+                    thumb.style.height = 'auto';
+                } else if (width) {
+                    thumb.removeAttribute('data-has-size');
+                    thumb.style.width = width + 'px';
+                    thumb.style.aspectRatio = '';
+                    thumb.style.height = '';
                 } else {
                     thumb.removeAttribute('data-has-size');
                     thumb.style.width = '';
+                    thumb.style.aspectRatio = '';
                     thumb.style.height = '';
                 }
+            }
+
+            function syncSize() {
+                applyThumbSize(node.attrs.width, node.attrs.height);
             }
             syncSize();
 
@@ -115,9 +136,10 @@ export const ResizableVideo = Video.extend({
                 editor: editor,
                 node: node,
                 getPos: getPos,
+                // After ResizableNodeView's own px width/height for this
+                // frame: the same width-driven sizing as syncSize().
                 onResize: function (width, height) {
-                    thumb.style.width = width + 'px';
-                    thumb.style.height = height + 'px';
+                    applyThumbSize(width, height);
                 },
                 // Same commit-on-release (not per-frame) pattern as
                 // resizable-image.js, so a resize lands as real width/
@@ -141,6 +163,11 @@ export const ResizableVideo = Video.extend({
                     preserveAspectRatio: alwaysPreserveAspectRatio === true,
                 },
             });
+
+            // SOL-0033: ResizableNodeView's constructor has just applied
+            // the saved width AND a px height (applyInitialSize()); show it
+            // the width-driven way again.
+            syncSize();
 
             return nodeView;
         };
