@@ -74,9 +74,19 @@ class ImportController extends Controller
         $orderedRowsBySheet = collect(ImportSheetSchema::sheetOrder())
             ->mapWithKeys(fn (string $sheetName) => [$sheetName => $rowsBySheet->get($sheetName, collect())]);
 
+        // SOL-0026: how many hidden No Change rows each sheet has, so the
+        // review says so (e.g. a re-import's subtasks that already exist).
+        $noChangeCountsBySheet = $batch->importRows()
+            ->where('resolved_action', 'no_change')
+            ->selectRaw('sheet_name, COUNT(*) as aggregate')
+            ->groupBy('sheet_name')
+            ->pluck('aggregate', 'sheet_name')
+            ->map(fn ($count) => (int) $count);
+
         return view('import.review', [
             'batch' => $batch,
             'rowsBySheet' => $orderedRowsBySheet,
+            'noChangeCountsBySheet' => $noChangeCountsBySheet,
             'errorCount' => $batch->importRows()->where('validation_status', 'error')->count(),
             'warningCount' => $batch->importRows()->where('validation_status', 'warning')->count(),
         ]);
@@ -94,7 +104,11 @@ class ImportController extends Controller
 
         $summary = $service->commit($batch, auth()->user());
 
-        return view('import.summary', ['summary' => $summary]);
+        return view('import.summary', [
+            'summary' => $summary,
+            // SOL-0026: the tasks this import created or touched, with their codes.
+            'tasks' => $summary->taskModels(),
+        ]);
     }
 
     public function downloadTemplate(ImportTemplateBuilder $builder): StreamedResponse
