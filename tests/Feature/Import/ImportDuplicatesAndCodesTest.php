@@ -263,3 +263,36 @@ test('the review page says how many rows already exist and will be skipped', fun
         ->assertSee('1 row already exists and will be skipped.')
         ->assertSee('1 row has no changes.');
 });
+
+// --- Review follow-ups -------------------------------------------------------
+
+test('titles are matched in PHP: any alphabet\'s capitals match, accents never merge into plain letters', function () {
+    $uber = Task::create(['organization_id' => $this->org->id, 'project_id' => $this->project->id, 'department_id' => $this->dept->id, 'title' => 'Über setup', 'priority' => 'medium', 'status' => 'pending']);
+    Task::create(['organization_id' => $this->org->id, 'project_id' => $this->project->id, 'department_id' => $this->dept->id, 'title' => 'Resume template', 'priority' => 'medium', 'status' => 'pending']);
+
+    $batch = runImportValidation(['Tasks' => [dupTaskRow(1, 'über setup'), dupTaskRow(2, 'Résumé template')]], $this->owner);
+    expect(rowsOf($batch, 'Tasks')->pluck('resolved_action')->map->value->all())->toBe(['update', 'insert']);
+
+    app(ImportCommitService::class)->commit($batch, $this->owner);
+
+    // The commit agrees with the review: Über renamed, Résumé a new task
+    // (MySQL's collation alone would have matched it to "Resume template").
+    expect(Task::count())->toBe(3)
+        ->and($uber->fresh()->title)->toBe('über setup')
+        ->and(Task::where('title', 'Résumé template')->exists())->toBeTrue()
+        ->and(Task::where('title', 'Resume template')->exists())->toBeTrue();
+});
+
+test('a subtask the review showed as already on the task, deleted before the commit, is not created again', function () {
+    app(ImportCommitService::class)->commit(runImportValidation(fullTaskFile(), $this->owner), $this->owner);
+    $batch = runImportValidation(fullTaskFile(), $this->owner);
+    expect(rowsOf($batch, 'Subtasks')->pluck('resolved_action')->map->value->all())->toBe(['no_change', 'no_change']);
+
+    // Removed in the app between the review and the commit.
+    Subtask::where('title', 'Check the totals')->delete();
+
+    $summary = app(ImportCommitService::class)->commit($batch, $this->owner);
+
+    expect(Subtask::pluck('title')->all())->toBe(['Check the footer'])
+        ->and($summary->countsBySheet['Subtasks'])->toBe(['skipped' => 2]);
+});

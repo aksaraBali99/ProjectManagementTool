@@ -2,6 +2,7 @@
 
 namespace App\Services\Import;
 
+use App\Models\Task;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -23,9 +24,54 @@ use Illuminate\Support\Facades\DB;
  */
 class ExistingTaskChildren
 {
+    /**
+     * A task's or subtask's title as matched: trimmed, lower-cased (any
+     * alphabet). Compared in PHP, never in SQL: MySQL's collation would
+     * also treat accented letters as plain ones ("Résumé" = "Resume") and
+     * SQLite's LOWER() folds English letters only, so a SQL comparison
+     * would disagree with this one.
+     */
     public static function titleKey(string $title): string
     {
         return mb_strtolower(trim($title));
+    }
+
+    /**
+     * SOL-0026: tasks by title key, the oldest where several share one.
+     * The review (ImportValidator) builds this from the project's tasks;
+     * the commit from projectTaskIdsByTitle(). Existing tasks are matched
+     * by Project + Title this way at both, so they agree on which task a
+     * row updates.
+     *
+     * @template T of Task
+     *
+     * @param  iterable<T>  $tasks
+     * @return array<string, T>
+     */
+    public static function indexTasksByTitle(iterable $tasks): array
+    {
+        $index = [];
+        foreach (collect($tasks)->sortBy('id') as $task) {
+            $index[self::titleKey($task->title)] ??= $task;
+        }
+
+        return $index;
+    }
+
+    /**
+     * SOL-0026: a project's task ids by title key, the oldest where several
+     * share one; deactivated tasks included, as the review's lookup does.
+     *
+     * @return array<string, int>
+     */
+    public static function projectTaskIdsByTitle(int $projectId): array
+    {
+        $index = [];
+        foreach (DB::table('tasks')->where('project_id', $projectId)->orderBy('id')->get(['id', 'title']) as $task) {
+            $index[self::titleKey($task->title)] ??= $task->id;
+        }
+
+        return $index;
     }
 
     public static function linkKey(string $link): string

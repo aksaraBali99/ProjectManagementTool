@@ -4,6 +4,7 @@ namespace App\Services\Import;
 
 use App\Enums\DocumentAccessLevel;
 use App\Enums\ImportBatchStatus;
+use App\Enums\ImportRowAction;
 use App\Enums\Priority;
 use App\Enums\ProjectStatus;
 use App\Enums\TaskStatus;
@@ -402,6 +403,8 @@ class ImportCommitService
     private function commitTasks(ImportBatch $batch, ImportCommitResolution $resolution, ImportCommitSummary $summary): void
     {
         $rows = $this->commitEligibleRows($batch, 'Tasks');
+        /** @var array<int, array<string, int>> project id => title key => task id */
+        $taskIdsByTitle = [];
 
         foreach ($rows as $row) {
             $data = $row->raw_data;
@@ -444,17 +447,16 @@ class ImportCommitService
                 }
             }
 
-            // SOL-0026: matched ignoring case and surrounding spaces, the
-            // same as the review (ImportValidator::findExistingTask()), and
-            // the same on SQLite as on MySQL's case-insensitive collation.
-            // The validator already refuses two rows with the same Project
-            // and Title in one file, so a task created earlier in this loop
-            // is never matched by a later row.
-            $existingTask = Task::withoutGlobalScopes()
-                ->where('project_id', $projectId)
-                ->whereRaw('LOWER(TRIM(title)) = ?', [mb_strtolower(trim($data['title']))])
-                ->orderBy('id')
-                ->first();
+            // SOL-0026: matched by ExistingTaskChildren::titleKey() in PHP,
+            // exactly as the review does, not in SQL, where MySQL's collation
+            // and SQLite's LOWER() would each match differently. Each
+            // project's titles are loaded once; a task created earlier in
+            // this loop joins its project's list (the validator already
+            // refuses two rows with the same Project and Title in one file).
+            $titleKey = ExistingTaskChildren::titleKey($data['title']);
+            $taskIdsByTitle[$projectId] ??= ExistingTaskChildren::projectTaskIdsByTitle($projectId);
+            $existingTaskId = $taskIdsByTitle[$projectId][$titleKey] ?? null;
+            $existingTask = $existingTaskId ? Task::withoutGlobalScopes()->find($existingTaskId) : null;
 
             if ($existingTask) {
                 $existingTask->update($attributes);
@@ -463,6 +465,7 @@ class ImportCommitService
             } else {
                 $task = Task::create($attributes);
                 $kind = 'created';
+                $taskIdsByTitle[$projectId][$titleKey] = $task->id;
             }
 
             $summary->increment('Tasks', $kind);
@@ -491,6 +494,12 @@ class ImportCommitService
             if ($existingId = $existing[$task->id][$titleKey] ?? null) {
                 $summary->increment('Subtasks', 'skipped');
                 $row->update(['entity_id' => $existingId]);
+
+                continue;
+            }
+
+            if ($this->wasAlreadyOnTask($row)) {
+                $summary->increment('Subtasks', 'skipped');
 
                 continue;
             }
@@ -548,6 +557,12 @@ class ImportCommitService
                 continue;
             }
 
+            if ($this->wasAlreadyOnTask($row)) {
+                $summary->increment('Task Documents', 'skipped');
+
+                continue;
+            }
+
             $document = Document::create([
                 'organization_id' => $task->organization_id,
                 'uploaded_by' => $importer->id,
@@ -594,6 +609,12 @@ class ImportCommitService
                 continue;
             }
 
+            if ($this->wasAlreadyOnTask($row)) {
+                $summary->increment('Task Comments', 'skipped');
+
+                continue;
+            }
+
             $comment = $task->comments()->create([
                 'user_id' => $importer->id,
                 'body' => $data['body'],
@@ -605,6 +626,18 @@ class ImportCommitService
     }
 
     // -- shared helpers --------------------------------------------------
+
+    /**
+     * SOL-0026: a child row the review showed as already on its task
+     * (no_change) that no longer is: removed in the app before Import was
+     * clicked. It isn't created again: whoever removed it likely meant to,
+     * and the review skipped its date checks (they don't apply to a row
+     * that's skipped), so creating it now would add values nobody checked.
+     */
+    private function wasAlreadyOnTask(ImportRow $row): bool
+    {
+        return $row->resolved_action === ImportRowAction::NoChange;
+    }
 
     /**
      * SOL-0026: the tasks a child sheet's rows belong to (by Task Ref).

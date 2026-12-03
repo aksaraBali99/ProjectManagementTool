@@ -691,6 +691,9 @@ class ImportValidator
     {
         $result = [];
         $existingTasksByProject = $this->prefetchExistingTasksByProject($rows, $context);
+        // SOL-0026: each project's tasks by title key, built once, so every
+        // row's match is one lookup rather than a scan of the project.
+        $existingTaskIndex = array_map(fn (Collection $tasks) => ExistingTaskChildren::indexTasksByTitle($tasks), $existingTasksByProject);
 
         foreach ($rows as $row) {
             $cells = $row['cells'];
@@ -820,7 +823,7 @@ class ImportValidator
             // change its assignee.
             $taskStartDate = ImportFieldResolver::parseDate($cells['start_date'] ?? null);
             $taskDueDate = ImportFieldResolver::parseDate($cells['due_date'] ?? null);
-            $matchingTask = $this->findExistingTask($existingTasksByProject[$context->projectKey($companyName, $projectName)] ?? collect(), $title);
+            $matchingTask = $existingTaskIndex[$context->projectKey($companyName, $projectName)][ExistingTaskChildren::titleKey($title)] ?? null;
             $storedDates = $matchingTask
                 && DateRange::normalize($matchingTask->start_date) === $taskStartDate
                 && DateRange::normalize($matchingTask->due_date) === $taskDueDate;
@@ -873,7 +876,7 @@ class ImportValidator
             // SOL-0026: matched ignoring case and surrounding spaces, the
             // same as the commit (ImportCommitService::commitTasks()), so the
             // review page and the commit agree on which task a row updates.
-            if ($existingTask = $this->findExistingTask($existingTasks, $title)) {
+            if ($existingTask = $matchingTask) {
                 $action = $this->taskUnchanged($existingTask, $departmentName, $assigneeUsername, $cells) ? 'no_change' : 'update';
 
                 // SOL-0022: a task is never due before its own subtasks.
@@ -1380,20 +1383,6 @@ class ImportValidator
             ->unique()
             ->values()
             ->all();
-    }
-
-    /**
-     * SOL-0026: the existing task a Tasks row's title matches, ignoring case
-     * and surrounding spaces, as the commit does
-     * (ImportCommitService::commitTasks()). The oldest if several do.
-     *
-     * @param  Collection<int, Task>  $tasks
-     */
-    private function findExistingTask(Collection $tasks, string $title): ?Task
-    {
-        $key = ExistingTaskChildren::titleKey($title);
-
-        return $tasks->sortBy('id')->first(fn (Task $task) => ExistingTaskChildren::titleKey($task->title) === $key);
     }
 
     private function taskUnchanged(Task $task, string $departmentName, ?string $assigneeUsername, array $cells): bool
