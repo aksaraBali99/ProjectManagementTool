@@ -256,3 +256,58 @@ test('staff and management are unaffected: the full attach panel still renders w
     expect($el['panelLabel'])->toBe('Attach a document')
         ->and($el['backLabel'])->toBe('← Back to search');
 });
+
+/**
+ * SOL-0013: an XPath over the page's real elements (not the inline
+ * script, which repeats these class names), plus a class matcher.
+ *
+ * @return array{0: DOMXPath, 1: Closure(string): string}
+ */
+function attachPanelXPath(string $html): array
+{
+    $dom = new DOMDocument;
+    libxml_use_internal_errors(true);
+    $dom->loadHTML('<?xml encoding="utf-8" ?>'.$html);
+    libxml_clear_errors();
+
+    return [new DOMXPath($dom), fn (string $class) => "contains(concat(' ', normalize-space(@class), ' '), ' {$class} ')"];
+}
+
+test('the upload and link buttons sit above the document list, which scrolls in its own box, with Close last', function () {
+    $html = $this->actingAs($this->management)->get("/tasks/{$this->task->id}/edit")->assertOk()->getContent();
+    [$xpath, $hasClass] = attachPanelXPath($html);
+
+    $view = '//div['.$hasClass('attach-document-search-view').']';
+    $upload = $view.'//button['.$hasClass('attach-document-upload-action').']';
+    $link = $view.'//button['.$hasClass('attach-document-link-action').']';
+    $results = 'ul['.$hasClass('attach-document-results').']';
+
+    // The list comes after both buttons, inside the same search view.
+    expect($xpath->query($upload.'/following::'.$results.'[ancestor::div['.$hasClass('attach-document-search-view').']]')->length)->toBe(1)
+        ->and($xpath->query($link.'/following::'.$results)->length)->toBe(1)
+        // ...and not before them.
+        ->and($xpath->query($upload.'/preceding::'.$results)->length)->toBe(0);
+
+    // Close is still the last thing: after the buttons and the list.
+    expect($xpath->query('//'.$results.'/following::button['.$hasClass('attach-document-close').']')->length)->toBe(1)
+        ->and($xpath->query($upload.'/following::button['.$hasClass('attach-document-close').']')->length)->toBe(1);
+
+    // The list and Load more scroll inside a capped box; the status line
+    // (Loading…, errors) sits just under it, so it's never scrolled away.
+    $scroll = $view.'//div['.$hasClass('max-h-80').' and '.$hasClass('overflow-y-auto').']';
+    expect($xpath->query($scroll.'/'.$results)->length)->toBe(1)
+        ->and($xpath->query($scroll.'/button['.$hasClass('attach-document-load-more').']')->length)->toBe(1)
+        ->and($xpath->query($scroll.'//p['.$hasClass('attach-document-status').']')->length)->toBe(0)
+        ->and($xpath->query($scroll.'/following-sibling::p['.$hasClass('attach-document-status').']')->length)->toBe(1);
+});
+
+test('a create-only Client\'s panel has just the two buttons: no divider and no empty list box', function () {
+    $client = makeClientForMergedPanel($this->org, $this->project, withManageDocuments: true);
+    $html = $this->actingAs($client)->get("/tasks/{$this->task->id}/edit")->assertOk()->getContent();
+    [$xpath, $hasClass] = attachPanelXPath($html);
+
+    $view = '//div['.$hasClass('attach-document-search-view').']';
+    expect($xpath->query($view.'//button['.$hasClass('attach-document-upload-action').']')->length)->toBe(1)
+        ->and($xpath->query($view.'//hr')->length)->toBe(0)
+        ->and($xpath->query($view.'//div['.$hasClass('attach-document-results-scroll').']')->length)->toBe(0);
+});
