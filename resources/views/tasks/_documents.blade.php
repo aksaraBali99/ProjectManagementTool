@@ -67,8 +67,9 @@
     {{-- task #73 (UI merge): ONE entry point replacing the old separate
          "Attach existing" and "+ Add new document" buttons/panels — one
          search box that filters existing documents as you type, with
-         "Upload as a new file" / "Add a link instead" always available
-         below the results.
+         "Upload a new file" / "Add a link" directly under it, above the
+         results (SOL-0013: they used to sit below the whole list, which
+         "Load more" can grow without limit).
 
          Two different capabilities share this panel, so it has two gates:
          - $canAttachDocuments (TaskPolicy::attachDocuments(): manage_
@@ -148,32 +149,23 @@
              affordance at all — would be actively misleading. The id stays
              as-is; it's internal plumbing, not announced. --}}
         <div id="attach-document-panel-{{ $task->id }}" class="attach-document-panel mt-2 hidden space-y-2 rounded-md border border-gray-200 p-3" role="dialog" aria-label="{{ $canAttachDocuments ? 'Attach a document' : 'Add a document' }}">
-            {{-- View 1: search + matching documents + the two "create
-                 instead" action rows. --}}
+            {{-- View 1, top to bottom: the search box, the two "create
+                 instead" action rows, then the matching documents.
+                 SOL-0013: the action rows come right under the search box
+                 (so they're always in view when the panel opens, and their
+                 "Upload "query" as a new file" labels sit next to what's
+                 being typed), and the list scrolls inside its own capped
+                 box, so a long list after "Load more" never pushes Close
+                 far down. --}}
             <div class="attach-document-search-view space-y-2">
                 {{-- Everything that browses EXISTING documents is omitted
                      entirely (not merely hidden) for a create-only user —
                      a Client must never see the company's document list,
                      and the search endpoint would 403 them anyway. The two
-                     action rows below are all they get. --}}
+                     action rows are all they get. --}}
                 @if ($canAttachDocuments)
                     <label for="attach-document-search-{{ $task->id }}" class="sr-only">Search or attach a document</label>
                     <input type="text" id="attach-document-search-{{ $task->id }}" class="attach-document-search w-full rounded-md border border-gray-300 px-3 py-2 text-[12px] focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600" placeholder="Search or attach a document…">
-
-                    <div>
-                        {{-- "Recently added" while the search box is empty, not
-                             "Matching documents" — an empty query still shows
-                             the same newest-first list (Phase 3's default
-                             ordering), and labelling it as "matching" reads
-                             like "these are the only files available" rather
-                             than "these are just the most recent ones". --}}
-                        <p class="attach-document-results-heading text-[10px] font-semibold uppercase tracking-[0.05em] text-gray-500">Recently added</p>
-                        <ul class="attach-document-results mt-1 space-y-1" aria-label="Recently added"></ul>
-                        <p class="attach-document-status mt-1 text-[11px] text-gray-500"></p>
-                        <button type="button" class="attach-document-load-more hidden text-[11px] font-medium text-brand-600 hover:underline">Load more</button>
-                    </div>
-
-                    <hr class="border-gray-200">
                 @endif
 
                 <div class="space-y-1">
@@ -186,11 +178,36 @@
                         <span class="attach-document-link-label">Add a link</span>
                     </button>
                 </div>
+
+                @if ($canAttachDocuments)
+                    <hr class="border-gray-200">
+
+                    <div>
+                        {{-- "Recently added" while the search box is empty, not
+                             "Matching documents" — an empty query still shows
+                             the same newest-first list (Phase 3's default
+                             ordering), and labelling it as "matching" reads
+                             like "these are the only files available" rather
+                             than "these are just the most recent ones". --}}
+                        <p class="attach-document-results-heading text-[10px] font-semibold uppercase tracking-[0.05em] text-gray-500">Recently added</p>
+                        {{-- SOL-0013: the list, its status line and "Load more"
+                             scroll inside this box (about 320px) rather than
+                             growing the panel. p-0.5 keeps a focused row's
+                             outline from being clipped at the box's edges;
+                             focus() scrolls the row into view when the arrow
+                             keys move through the list. --}}
+                        <div class="attach-document-results-scroll mt-1 max-h-80 overflow-y-auto p-0.5">
+                            <ul class="attach-document-results space-y-1" aria-label="Recently added"></ul>
+                            <p class="attach-document-status mt-1 text-[11px] text-gray-500"></p>
+                            <button type="button" class="attach-document-load-more hidden text-[11px] font-medium text-brand-600 hover:underline">Load more</button>
+                        </div>
+                    </div>
+                @endif
             </div>
 
             {{-- View 2: the create-a-new-document sub-form — same fields/
                  endpoint as before, just entered via one of the two
-                 action rows above instead of its own separate toggle.
+                 action rows in View 1 instead of its own separate toggle.
                  Starts hidden; a click on either action row picks the
                  mode and reveals this instead of the search view. --}}
             <div class="new-document-form hidden space-y-2 rounded-md border border-gray-200 p-3">
