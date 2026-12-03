@@ -704,8 +704,8 @@
    attribute — a resized image (task #4 resize) carries its own saved
    width/height as real HTML attributes, and CSS width/height: auto always
    wins over those attributes, which silently discarded every resize in
-   every read-only render (this exact class, just not the live editor,
-   which sets an inline style that already beats the stylesheet) — the
+   every read-only render (this exact class; the live editor sizes its
+   image with inline styles instead, see SOL-0033 below for max-height) — the
    documented "resize lost on reload" failure mode, just via CSS specificity
    rather than a parsing/persistence bug. cursor:pointer (not the earlier
    zoom-in magnifying glass — dropped per user feedback: it read as an odd,
@@ -724,9 +724,30 @@
     cursor: pointer;
 }
 
-.rich-text img:not([width]) {
+/* SOL-0033: the default size above is for an UNRESIZED image only. In the
+   live editor the <img> never carries width/height attributes (the node
+   view in resources/js/resizable-image.js sizes it with inline styles), so
+   :not([width]) alone matched every editor image, and the inline height
+   never beat max-height: a resized image couldn't get taller than 320px
+   and was saved stretched. The node view marks a sized image
+   data-resized, which lifts the cap; its height follows its width
+   (height: auto inline), so max-width: 100% at the column's edge keeps
+   the shape too. */
+.rich-text img:not([width]):not([data-resized]) {
     max-height: 320px;
     width: auto;
+    height: auto;
+}
+
+.rich-text img[data-resized] {
+    max-height: none;
+}
+
+/* SOL-0033: a saved resized image (read-only views) wider than its column
+   is shrunk by max-width: 100%; height: auto keeps its shape, with the
+   browser taking the aspect ratio from its width/height attributes,
+   instead of keeping the saved height and squashing it. */
+.rich-text img[width] {
     height: auto;
 }
 
@@ -1164,6 +1185,18 @@
 
 [data-resize-container] {
     position: relative;
+}
+
+/* SOL-0033: ResizableNodeView makes the container a flex box, so the
+   wrapper is a flex item sized by its content and wouldn't shrink below
+   it. An <img>'s max-width: 100% still let it stop at the column (a
+   replaced element's percentage max-width doesn't hold its box open), but
+   a resized .video-thumb (a plain div) grew past the editor column and
+   was saved that wide. min-width: 0 lets the wrapper shrink to the column,
+   so both stop there, in shape (their height follows the width). */
+[data-resize-container] > [data-resize-wrapper] {
+    min-width: 0;
+    max-width: 100%;
 }
 
 .ProseMirror-selectednode[data-resize-container] [data-resize-wrapper] {

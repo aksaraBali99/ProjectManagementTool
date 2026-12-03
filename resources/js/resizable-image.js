@@ -45,6 +45,30 @@ export const ResizableImage = Image.extend({
 
             let previousHTMLAttributes = Object.assign({}, HTMLAttributes);
 
+            // SOL-0033: the size is width-driven — the height is always
+            // 'auto', so it follows the width at the image's own aspect
+            // ratio and can never disagree with it. TipTap's
+            // ResizableNodeView sets an explicit px height too (on load and
+            // on every drag frame); that height is what used to stretch an
+            // image out of shape whenever anything capped the rendered size
+            // (the 320px max-height default, or max-width: 100% at the
+            // column's edge) and the capped size was then saved. A sized
+            // image is marked data-resized, which lifts the 320px default
+            // that only an unresized image keeps (resources/css/app.css);
+            // max-width: 100% still stops it at the column, and with the
+            // height following, what's saved on release is in proportion.
+            function applySize(width) {
+                if (width) {
+                    el.style.width = width + 'px';
+                    el.style.height = 'auto';
+                    el.setAttribute('data-resized', '');
+                } else {
+                    el.style.width = '';
+                    el.style.height = '';
+                    el.removeAttribute('data-resized');
+                }
+            }
+
             function syncImageSource(src) {
                 if (typeof src === 'string' && src !== '') {
                     if (el.getAttribute('src') !== src) el.src = src;
@@ -76,6 +100,10 @@ export const ResizableImage = Image.extend({
 
                 syncImageSource(newHTMLAttributes.src);
                 previousHTMLAttributes = newHTMLAttributes;
+                // SOL-0033: any change to the saved size (this node's own
+                // resize commit, undo/redo) shows the saved size, not the
+                // last size dragged to.
+                applySize(updatedNode.attrs.width);
 
                 return true;
             }
@@ -85,9 +113,11 @@ export const ResizableImage = Image.extend({
                 editor: editor,
                 node: node,
                 getPos: getPos,
-                onResize: function (width, height) {
-                    el.style.width = width + 'px';
-                    el.style.height = height + 'px';
+                // Called after ResizableNodeView has set its own px width and
+                // height for this drag frame: the width stays, the height
+                // goes back to following it (see applySize()).
+                onResize: function (width) {
+                    applySize(width);
                 },
                 // Committed once, on mouseup/touchend (not on every drag-move
                 // frame) — this is what actually saves the size, via the same
@@ -113,6 +143,12 @@ export const ResizableImage = Image.extend({
                     preserveAspectRatio: alwaysPreserveAspectRatio === true,
                 },
             });
+
+            // SOL-0033: ResizableNodeView's constructor has just applied the
+            // saved width AND a px height (applyInitialSize()); show the
+            // saved size the same width-driven way a drag does, so a
+            // reloaded image matches what was saved.
+            applySize(node.attrs.width);
 
             const dom = nodeView.dom;
             function showNodeView() {

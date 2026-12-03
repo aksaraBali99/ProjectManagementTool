@@ -29,10 +29,14 @@ export function enhanceEmbeddedVideos(scope) {
 
         const thumb = document.createElement('div');
         thumb.className = 'video-thumb';
+        // SOL-0033: width + aspect-ratio, not a fixed px height, so a
+        // video wider than a narrow column (comments, subtasks, the Kanban
+        // preview) shrinks in shape under .video-thumb's max-width: 100%.
+        // The same sizing as resizable-video.js's editor thumbnail.
         if (width && height) {
             thumb.setAttribute('data-has-size', '');
             thumb.style.width = width + 'px';
-            thumb.style.height = height + 'px';
+            thumb.style.aspectRatio = width + ' / ' + height;
         }
 
         const playIcon = document.createElement('div');
