@@ -190,17 +190,20 @@
                              like "these are the only files available" rather
                              than "these are just the most recent ones". --}}
                         <p class="attach-document-results-heading text-[10px] font-semibold uppercase tracking-[0.05em] text-gray-500">Recently added</p>
-                        {{-- SOL-0013: the list, its status line and "Load more"
-                             scroll inside this box (about 320px) rather than
-                             growing the panel. p-0.5 keeps a focused row's
-                             outline from being clipped at the box's edges;
-                             focus() scrolls the row into view when the arrow
-                             keys move through the list. --}}
+                        {{-- SOL-0013: the list and "Load more" scroll inside
+                             this box (about 320px) rather than growing the
+                             panel. p-0.5 keeps a focused row's outline from
+                             being clipped at the box's edges; focus() scrolls
+                             the row into view when the arrow keys move
+                             through the list. The status line (Loading…, No
+                             documents found., attach errors) sits just under
+                             the box, not inside it, so a message is never
+                             hidden below rows scrolled out of view. --}}
                         <div class="attach-document-results-scroll mt-1 max-h-80 overflow-y-auto p-0.5">
                             <ul class="attach-document-results space-y-1" aria-label="Recently added"></ul>
-                            <p class="attach-document-status mt-1 text-[11px] text-gray-500"></p>
                             <button type="button" class="attach-document-load-more hidden text-[11px] font-medium text-brand-600 hover:underline">Load more</button>
                         </div>
+                        <p class="attach-document-status mt-1 text-[11px] text-gray-500"></p>
                     </div>
                 @endif
             </div>
@@ -767,7 +770,14 @@
                     .then(function (data) {
                         if (token !== requestToken) return; // a newer request already landed
 
-                        if (! append) resultsEl.innerHTML = '';
+                        if (! append) {
+                            resultsEl.innerHTML = '';
+                            // SOL-0013: a fresh list (new search, reopen)
+                            // starts at the top of its scroll box, not
+                            // wherever the previous list was scrolled to.
+                            const scrollBox = resultsEl.closest('.attach-document-results-scroll');
+                            if (scrollBox) scrollBox.scrollTop = 0;
+                        }
 
                         const beforeCount = resultsEl.children.length;
                         (data.data || []).forEach(renderResultItem);
@@ -823,6 +833,10 @@
 
                 searchInput.value = '';
                 updateResultsHeading('');
+                // SOL-0013: the action labels follow the (now empty) search
+                // box too, not the last query typed before closing.
+                uploadLabelEl.textContent = 'Upload a new file';
+                linkLabelEl.textContent = 'Add a link';
                 searchInput.focus();
                 fetchResults(1, false);
             }

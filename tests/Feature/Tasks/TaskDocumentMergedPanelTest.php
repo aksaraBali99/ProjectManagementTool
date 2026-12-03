@@ -292,11 +292,13 @@ test('the upload and link buttons sit above the document list, which scrolls in 
     expect($xpath->query('//'.$results.'/following::button['.$hasClass('attach-document-close').']')->length)->toBe(1)
         ->and($xpath->query($upload.'/following::button['.$hasClass('attach-document-close').']')->length)->toBe(1);
 
-    // The list, its status line and Load more scroll inside a capped box.
+    // The list and Load more scroll inside a capped box; the status line
+    // (Loading…, errors) sits just under it, so it's never scrolled away.
     $scroll = $view.'//div['.$hasClass('max-h-80').' and '.$hasClass('overflow-y-auto').']';
     expect($xpath->query($scroll.'/'.$results)->length)->toBe(1)
-        ->and($xpath->query($scroll.'/p['.$hasClass('attach-document-status').']')->length)->toBe(1)
-        ->and($xpath->query($scroll.'/button['.$hasClass('attach-document-load-more').']')->length)->toBe(1);
+        ->and($xpath->query($scroll.'/button['.$hasClass('attach-document-load-more').']')->length)->toBe(1)
+        ->and($xpath->query($scroll.'//p['.$hasClass('attach-document-status').']')->length)->toBe(0)
+        ->and($xpath->query($scroll.'/following-sibling::p['.$hasClass('attach-document-status').']')->length)->toBe(1);
 });
 
 test('a create-only Client\'s panel has just the two buttons: no divider and no empty list box', function () {
