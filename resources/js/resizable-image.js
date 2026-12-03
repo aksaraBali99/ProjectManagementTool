@@ -1,5 +1,6 @@
 import Image from '@tiptap/extension-image';
 import { ResizableNodeView, getRenderedAttributes, mergeAttributes } from '@tiptap/core';
+import { pixelSize } from './media-size.js';
 
 // @tiptap/extension-image's own addNodeView() (3.31.3, the latest published
 // version as of task #4's image-resize addition) already builds TipTap's own
@@ -57,7 +58,13 @@ export const ResizableImage = Image.extend({
             // that only an unresized image keeps (resources/css/app.css);
             // max-width: 100% still stops it at the column, and with the
             // height following, what's saved on release is in proportion.
-            function applySize(width) {
+            //
+            // Only a plain positive number counts as a size: pasted HTML can
+            // carry width="50%" or "auto" until the save sanitizer drops it
+            // (MediaDimensionAttributeSanitizer), and such an image stays
+            // unresized, under the 320px default.
+            function applySize(rawWidth) {
+                const width = pixelSize(rawWidth);
                 if (width) {
                     el.style.width = width + 'px';
                     el.style.height = 'auto';

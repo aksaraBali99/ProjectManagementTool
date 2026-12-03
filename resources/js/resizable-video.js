@@ -1,5 +1,6 @@
 import { Video } from './video-extension.js';
 import { ResizableNodeView, mergeAttributes } from '@tiptap/core';
+import { pixelSize } from './media-size.js';
 
 // Unlike resizable-image.js, there's no official @tiptap/extension-video to
 // extend — Video (video-extension.js) is this app's own plain node. What
@@ -84,12 +85,23 @@ export const ResizableVideo = Video.extend({
             // column's edge; a fixed height then stayed, so the box (and
             // the size saved on release) went out of shape. Shared with
             // video-thumbnail.js's read-only thumbnail.
-            function applyThumbSize(width, height) {
+            //
+            // A width with no height (pasted <video width="600">) keeps that
+            // width, in the default 16:9 shape. Only plain positive numbers
+            // count as sizes.
+            function applyThumbSize(rawWidth, rawHeight) {
+                const width = pixelSize(rawWidth);
+                const height = pixelSize(rawHeight);
                 if (width && height) {
                     thumb.setAttribute('data-has-size', '');
                     thumb.style.width = width + 'px';
                     thumb.style.aspectRatio = width + ' / ' + height;
                     thumb.style.height = 'auto';
+                } else if (width) {
+                    thumb.removeAttribute('data-has-size');
+                    thumb.style.width = width + 'px';
+                    thumb.style.aspectRatio = '';
+                    thumb.style.height = '';
                 } else {
                     thumb.removeAttribute('data-has-size');
                     thumb.style.width = '';

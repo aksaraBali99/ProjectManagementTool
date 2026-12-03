@@ -14,6 +14,8 @@
 // re-running this over content that hasn't changed (the 5-10s comment poll
 // re-invokes it on every row, changed or not) is a no-op past the first
 // pass, the same guard code-highlight.js uses for [data-highlighted].
+import { pixelSize } from './media-size.js';
+
 export function enhanceEmbeddedVideos(scope) {
     const target = scope || document;
 
@@ -24,8 +26,8 @@ export function enhanceEmbeddedVideos(scope) {
         video.preload = 'metadata';
         video.tabIndex = -1;
 
-        const width = video.getAttribute('width');
-        const height = video.getAttribute('height');
+        const width = pixelSize(video.getAttribute('width'));
+        const height = pixelSize(video.getAttribute('height'));
 
         const thumb = document.createElement('div');
         thumb.className = 'video-thumb';
@@ -37,6 +39,10 @@ export function enhanceEmbeddedVideos(scope) {
             thumb.setAttribute('data-has-size', '');
             thumb.style.width = width + 'px';
             thumb.style.aspectRatio = width + ' / ' + height;
+        } else if (width) {
+            // A width with no height keeps that width, in the default
+            // 16:9 shape — the same as the editor.
+            thumb.style.width = width + 'px';
         }
 
         const playIcon = document.createElement('div');
