@@ -7,7 +7,8 @@
      Assignee/due date default to the parent task's current values as a
      one-time starting point at creation — not an ongoing sync, so editing
      the parent afterward never touches already-created subtasks. --}}
-<div class="subtask-container" data-task-id="{{ $task->id }}" data-can-edit="{{ $canEdit ? '1' : '0' }}">
+<div class="subtask-container" data-task-id="{{ $task->id }}" data-can-edit="{{ $canEdit ? '1' : '0' }}"
+    data-task-start-date="{{ $task->start_date?->toDateString() }}" data-task-due-date="{{ $task->due_date?->toDateString() }}">
     <div class="subtask-rows space-y-2">
         @foreach ($task->subtasks as $subtask)
             <div data-subtask-id="{{ $subtask->id }}">
@@ -40,9 +41,24 @@
                     @endif
                     <span class="subtask-feedback text-[10px] text-gray-400"></span>
                 </div>
+                {{-- SOL-0022: rich text, the task Description's view/edit split
+                     (tasks/_description-field.blade.php) in a compact form.
+                     View: the description through <x-rich-text>, so links
+                     work and nothing unsanitized is printed. data-raw-html
+                     seeds the editor (RichText::toHtml(), never the stored
+                     value as is). The pencil only for someone who can edit. --}}
                 <div class="subtask-description-row mt-1 pl-5" style="display: none;">
-                    <textarea rows="2" placeholder="Description" {{ $canEdit ? '' : 'disabled' }}
-                        class="subtask-description-input block w-full rounded-md border border-gray-300 px-3 py-2 text-[12px] focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600 disabled:border-transparent disabled:bg-gray-50">{{ $subtask->description }}</textarea>
+                    <div class="subtask-description-view-row flex items-start justify-between gap-3 rounded-md border border-gray-300 bg-white px-3 py-2"
+                        data-raw-html="{{ \App\Support\RichText::toHtml($subtask->description) }}">
+                        <div class="subtask-description-view min-w-0 flex-1 text-[12px] text-[#1F2937]">
+                            <x-rich-text :value="$subtask->description" empty="No description." />
+                        </div>
+                        @if ($canEdit)
+                            <button type="button" class="edit-subtask-description-btn shrink-0 text-gray-500 hover:text-gray-700" title="Edit description" aria-label="Edit description">
+                                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.5 1.5 0 0 1 2 2L5 13l-3 1 1-3z"/><path d="M9.5 4.5l2 2"/></svg>
+                            </button>
+                        @endif
+                    </div>
                 </div>
             </div>
         @endforeach
@@ -67,6 +83,8 @@
                 Add
             </button>
         </div>
+        {{-- Why the last Add was refused; stays until the row is changed. --}}
+        <p class="new-subtask-error mt-1 text-[10px] text-red-600" hidden></p>
         <p class="mt-1 text-[10px] text-gray-400">Assignee and due date default to this task's current values — change them per subtask as needed.</p>
     @endif
 </div>
@@ -100,7 +118,11 @@
                 return response.json().catch(function () { return null; }).then(function (data) {
                     const fieldErrors = data && data.errors ? Object.values(data.errors)[0] : null;
                     const message = (Array.isArray(fieldErrors) && fieldErrors[0]) || (data && data.message) || fallback;
-                    throw new Error(message);
+                    const error = new Error(message);
+                    // SOL-0022: lets a caller tell "the task's due date would
+                    // have to move" (needs_task_due_extension) from a real error.
+                    error.data = data || {};
+                    throw error;
                 });
             });
         }
@@ -112,6 +134,229 @@
             feedback.classList.toggle('text-red-600', !! isError);
             feedback.classList.toggle('text-gray-400', ! isError);
             setTimeout(function () { feedback.textContent = ''; }, 2000);
+        }
+
+        // SOL-0022: date rules, mirrored from SubtaskController (the real
+        // guard). Dates are YYYY-MM-DD strings, which sort correctly.
+        const dueBeforeStartMessage = @json(\App\Support\DateRange::DUE_BEFORE_START);
+
+        function datesInvalid(startValue, dueValue) {
+            return !! (startValue && dueValue && dueValue < startValue);
+        }
+
+        // Greys out the invalid days in each date picker.
+        function syncDateBounds(startInput, dueInput) {
+            if (! startInput || ! dueInput) return;
+            if (startInput.value) dueInput.min = startInput.value; else dueInput.removeAttribute('min');
+            if (dueInput.value) startInput.max = dueInput.value; else startInput.removeAttribute('max');
+        }
+
+        function formatDate(value) {
+            const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const parts = value.split('-');
+            return Number(parts[2]) + ' ' + months[Number(parts[1]) - 1] + ' ' + parts[0];
+        }
+
+        // A subtask starting before its task: only a note, nothing is
+        // blocked or moved.
+        function updateDateNote(row) {
+            const note = row.querySelector('.subtask-date-note');
+            const startInput = row.querySelector('.subtask-start-date');
+            if (! note || ! startInput) return;
+            const taskStart = container.dataset.taskStartDate;
+            const early = !! (taskStart && startInput.value && startInput.value < taskStart);
+            note.textContent = early ? 'Starts before the task (' + formatDate(taskStart) + ')' : '';
+            note.hidden = ! early;
+        }
+
+        // Tells the Edit page (tasks/edit.blade.php) the latest subtask due
+        // date, which its own Due date can't be earlier than.
+        function announceSubtaskDueDates() {
+            let latest = '';
+            rowsEl.querySelectorAll('.subtask-due-date').forEach(function (input) {
+                if (input.value && input.value > latest) latest = input.value;
+            });
+            document.dispatchEvent(new CustomEvent('solava:subtask-due-dates', { detail: { taskId: taskId, latestDue: latest } }));
+        }
+
+        // After a confirmed save moved the task's due date out.
+        function applyTaskDueDate(data) {
+            if (! data || ! ('task_due_date' in data)) return;
+            const dueDate = data.task_due_date || '';
+            const previous = container.dataset.taskDueDate || '';
+            if (dueDate === previous) return;
+            container.dataset.taskDueDate = dueDate;
+            // The Add row starts with the task's due date: keep it in step,
+            // so its untouched defaults still count as the task's own dates,
+            // unless the user already chose another one.
+            if (newDueDateInput && newDueDateInput.value === previous) {
+                newDueDateInput.value = dueDate;
+                syncDateBounds(newStartDateInput, newDueDateInput);
+            }
+            document.dispatchEvent(new CustomEvent('solava:task-due-changed', { detail: { taskId: taskId, dueDate: dueDate } }));
+        }
+
+        // Sends a subtask save. If the subtask would be due after its task,
+        // the server refuses it (needs_task_due_extension) and nothing is
+        // saved; the user is asked, and on OK the same request goes again
+        // with extend_task_due_date, which moves the task's due date out.
+        // Cancel rejects with error.cancelled, so the caller can revert.
+        function saveWithDueCheck(url, method, payload, fallback) {
+            return requestOrThrow(url, method, payload, fallback).catch(function (error) {
+                if (! error.data || ! error.data.needs_task_due_extension) throw error;
+                if (! confirm(error.message)) {
+                    error.cancelled = true;
+                    throw error;
+                }
+                return requestOrThrow(url, method, Object.assign({}, payload, { extend_task_due_date: true }), fallback);
+            }).then(function (response) {
+                return response.json();
+            }).then(function (data) {
+                applyTaskDueDate(data);
+                return data;
+            });
+        }
+
+        // SOL-0022: subtask descriptions are rich text, edited with the same
+        // editor as the task Description and comments. app.js (which
+        // mounts it) is a deferred module, so wait for it, as
+        // _description-field.blade.php and _comments.blade.php do.
+        function withEditor(root) {
+            return new Promise(function (resolve) {
+                function go() { window.solavaRichText.mount(root).then(resolve); }
+                if (window.solavaRichText) go();
+                else document.addEventListener('DOMContentLoaded', go);
+            });
+        }
+
+        // The read-only view. Only server-made HTML goes in here:
+        // description_html from SubtaskController (RichText::toHtml()).
+        // highlight() is given the holder, which CONTAINS the
+        // [data-rich-text-content] element: it looks inside its scope, and
+        // builds link chips, code colours and the lightbox hooks.
+        function renderDescription(holder, html) {
+            holder.innerHTML = '';
+            if (html) {
+                const content = document.createElement('div');
+                content.className = 'rich-text';
+                content.setAttribute('data-rich-text-content', '');
+                content.innerHTML = html;
+                holder.appendChild(content);
+                if (window.solavaRichText) window.solavaRichText.highlight(holder);
+            } else {
+                const empty = document.createElement('p');
+                empty.textContent = 'No description.';
+                holder.appendChild(empty);
+            }
+        }
+
+        // The pencil swaps the view for a compact editor: text formatting,
+        // links and link chips only (no upload or mention attributes, so
+        // those toolbar buttons hide themselves). It saves when focus
+        // leaves it, or on Ctrl/Cmd+Enter, like the task Description;
+        // Escape closes it without saving.
+        function wireDescriptionEditor(row) {
+            const viewRow = row.querySelector('.subtask-description-view-row');
+            const holder = row.querySelector('.subtask-description-view');
+            const editBtn = row.querySelector('.edit-subtask-description-btn');
+            let editor = null;
+            let editRoot = null;
+            let initialHtml = '';
+            let saving = false;
+
+            // A link being resolved ("Resolving link…" in the text) is
+            // waited for by the shared editor itself (rich-text-editor.js):
+            // its onSettledBlur() and Ctrl/Cmd+Enter (rte:submit) only fire
+            // once every link has turned into its chip or a clickable link.
+            function currentHtml() {
+                return editor.isEmpty() ? '' : editor.getHTML();
+            }
+
+            function close() {
+                if (editor) editor.destroy();
+                editor = null;
+                if (editRoot) editRoot.remove();
+                editRoot = null;
+                viewRow.style.display = '';
+            }
+
+            function save() {
+                if (! editor || saving) return;
+                const html = currentHtml();
+                if (html === initialHtml) {
+                    close();
+                    return;
+                }
+
+                saving = true;
+                requestOrThrow('/subtasks/' + row.dataset.subtaskId, 'PUT', { description: html === '' ? null : html }, 'Failed to save.')
+                    .then(function (response) { return response.json(); })
+                    .then(function (data) {
+                        viewRow.dataset.rawHtml = data.description_html || '';
+                        renderDescription(holder, data.description_html || '');
+                        showFeedback(row, 'Saved');
+                        // Typed more while it was saving (focus stays in the
+                        // editor after Ctrl/Cmd+Enter): keep the editor open
+                        // with that text, so the next click-away saves it,
+                        // rather than closing on the older saved version.
+                        if (editor && currentHtml() !== html) {
+                            initialHtml = html;
+                            return;
+                        }
+                        close();
+                    })
+                    .catch(function (error) {
+                        // The editor stays open with the text.
+                        showFeedback(row, error.message, true);
+                    })
+                    .finally(function () { saving = false; });
+            }
+
+            editBtn.addEventListener('click', function () {
+                if (editRoot) return;
+                viewRow.style.display = 'none';
+
+                editRoot = document.createElement('div');
+                editRoot.className = 'subtask-description-editor rte-loading';
+                editRoot.setAttribute('data-rich-text', '');
+                editRoot.setAttribute('data-compact', '');
+                editRoot.dataset.content = viewRow.dataset.rawHtml || '';
+                editRoot.dataset.label = 'Subtask description';
+                editRoot.dataset.placeholder = 'Add a description…';
+                editRoot.dataset.linkPreviewTaskId = taskId;
+                editRoot.dataset.linkPreviewContext = 'subtask';
+                viewRow.insertAdjacentElement('afterend', editRoot);
+
+                const root = editRoot;
+                root.addEventListener('rte:submit', save);
+                // Capture phase: TipTap's own Escape shortcut takes focus out
+                // of the editor and marks the key handled, so a normal
+                // listener never gets to cancel. Only an Escape typed in the
+                // text itself cancels: the link bar's and the emoji panel's
+                // inputs keep theirs (they aren't in .ProseMirror), and so
+                // does an open @/: suggestion list (.rte-mentions, added to
+                // <body>), which Escape closes first.
+                root.addEventListener('keydown', function (event) {
+                    if (event.key !== 'Escape' || ! event.target.closest('.ProseMirror')) return;
+                    if (document.querySelector('.rte-mentions')) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    close();
+                }, true);
+
+                withEditor(root).then(function (created) {
+                    if (editRoot !== root) {
+                        created.destroy();
+                        return;
+                    }
+                    editor = created;
+                    initialHtml = created.isEmpty() ? '' : created.getHTML();
+                    created.focus();
+                    created.onSettledBlur(function () {
+                        if (editRoot === root) save();
+                    });
+                });
+            });
         }
 
         function clearEmptyState() {
@@ -128,7 +373,7 @@
             const removeBtn = row.querySelector('.remove-subtask-row');
             const descToggle = row.querySelector('.subtask-desc-toggle');
             const descRow = row.querySelector('.subtask-description-row');
-            const descriptionInput = row.querySelector('.subtask-description-input');
+            const descEditBtn = row.querySelector('.edit-subtask-description-btn');
 
             // Collapsed by default regardless of content — expanding is
             // purely a local show/hide, scoped to this row only, same "+"/"−"
@@ -141,24 +386,7 @@
                 });
             }
 
-            if (canEdit && descriptionInput) {
-                let originalDescription = descriptionInput.value;
-                descriptionInput.addEventListener('blur', function () {
-                    const newDescription = descriptionInput.value;
-                    if (newDescription === originalDescription) return;
-
-                    const subtaskId = row.dataset.subtaskId;
-                    requestOrThrow('/subtasks/' + subtaskId, 'PUT', { description: newDescription === '' ? null : newDescription }, 'Failed to save.')
-                        .then(function () {
-                            originalDescription = newDescription;
-                            showFeedback(row, 'Saved');
-                        })
-                        .catch(function (error) {
-                            descriptionInput.value = originalDescription;
-                            showFeedback(row, error.message, true);
-                        });
-                });
-            }
+            if (canEdit && descEditBtn) wireDescriptionEditor(row);
 
             toggle.addEventListener('change', function () {
                 const subtaskId = row.dataset.subtaskId;
@@ -208,39 +436,53 @@
                 });
             }
 
-            if (canEdit && startDateInput) {
-                let originalStartDate = startDateInput.value;
-                startDateInput.addEventListener('change', function () {
-                    const newStartDate = startDateInput.value;
-                    const subtaskId = row.dataset.subtaskId;
-                    requestOrThrow('/subtasks/' + subtaskId, 'PUT', { start_date: newStartDate === '' ? null : newStartDate }, 'Failed to save.')
+            // SOL-0022: the "starts before the task" note, created here so
+            // rows built after Add get it too.
+            const feedback = row.querySelector('.subtask-feedback');
+            if (feedback && ! row.querySelector('.subtask-date-note')) {
+                const note = document.createElement('span');
+                note.className = 'subtask-date-note text-[10px] text-amber-600';
+                note.hidden = true;
+                feedback.before(note);
+            }
+            syncDateBounds(startDateInput, dueDateInput);
+            updateDateNote(row);
+
+            // SOL-0022: one date per request, as before. An invalid pair is
+            // never sent: the input goes back to its saved value.
+            function wireDateInput(input, field) {
+                let originalValue = input.value;
+                input.addEventListener('change', function () {
+                    const newValue = input.value;
+                    const startValue = field === 'start_date' ? newValue : startDateInput.value;
+                    const dueValue = field === 'due_date' ? newValue : dueDateInput.value;
+                    if (datesInvalid(startValue, dueValue)) {
+                        input.value = originalValue;
+                        syncDateBounds(startDateInput, dueDateInput);
+                        showFeedback(row, dueBeforeStartMessage, true);
+                        return;
+                    }
+
+                    const payload = {};
+                    payload[field] = newValue === '' ? null : newValue;
+                    saveWithDueCheck('/subtasks/' + row.dataset.subtaskId, 'PUT', payload, 'Failed to save.')
                         .then(function () {
-                            originalStartDate = newStartDate;
+                            originalValue = newValue;
+                            syncDateBounds(startDateInput, dueDateInput);
+                            updateDateNote(row);
+                            if (field === 'due_date') announceSubtaskDueDates();
                             showFeedback(row, 'Saved');
                         })
                         .catch(function (error) {
-                            startDateInput.value = originalStartDate;
-                            showFeedback(row, error.message, true);
+                            input.value = originalValue;
+                            syncDateBounds(startDateInput, dueDateInput);
+                            if (! error.cancelled) showFeedback(row, error.message, true);
                         });
                 });
             }
 
-            if (canEdit && dueDateInput) {
-                let originalDueDate = dueDateInput.value;
-                dueDateInput.addEventListener('change', function () {
-                    const newDueDate = dueDateInput.value;
-                    const subtaskId = row.dataset.subtaskId;
-                    requestOrThrow('/subtasks/' + subtaskId, 'PUT', { due_date: newDueDate === '' ? null : newDueDate }, 'Failed to save.')
-                        .then(function () {
-                            originalDueDate = newDueDate;
-                            showFeedback(row, 'Saved');
-                        })
-                        .catch(function (error) {
-                            dueDateInput.value = originalDueDate;
-                            showFeedback(row, error.message, true);
-                        });
-                });
-            }
+            if (canEdit && startDateInput) wireDateInput(startDateInput, 'start_date');
+            if (canEdit && dueDateInput) wireDateInput(dueDateInput, 'due_date');
 
             if (removeBtn) {
                 removeBtn.addEventListener('click', function () {
@@ -250,6 +492,7 @@
                     requestOrThrow('/subtasks/' + subtaskId, 'DELETE', undefined, 'Failed to delete.')
                         .then(function () {
                             row.remove();
+                            announceSubtaskDueDates();
                             if (! rowsEl.querySelector('[data-subtask-id]')) {
                                 const empty = document.createElement('p');
                                 empty.className = 'subtask-empty text-[11px] text-gray-500';
@@ -281,10 +524,38 @@
         const newAssigneeSelect = container.querySelector('.new-subtask-assignee');
         const newStartDateInput = container.querySelector('.new-subtask-start-date');
         const newDueDateInput = container.querySelector('.new-subtask-due-date');
+        // Shown under the Add row, not in an alert (errors stay next to the
+        // field they're about); cleared once the row changes.
+        const addError = container.querySelector('.new-subtask-error');
+        function showAddError(message) {
+            if (! addError) return;
+            addError.textContent = message;
+            addError.hidden = ! message;
+        }
+
         if (addBtn) {
+            syncDateBounds(newStartDateInput, newDueDateInput);
+            [newStartDateInput, newDueDateInput].forEach(function (input) {
+                input.addEventListener('change', function () {
+                    syncDateBounds(newStartDateInput, newDueDateInput);
+                    showAddError('');
+                });
+            });
+
             addBtn.addEventListener('click', function () {
                 const title = newTitleInput.value.trim();
                 if (title === '') return;
+
+                // SOL-0022: the task's own dates, which the Add row starts
+                // with, are allowed even when they're an invalid pair (a task
+                // started late), same as SubtaskController::store().
+                const inheritedDates = newStartDateInput.value === (container.dataset.taskStartDate || '')
+                    && newDueDateInput.value === (container.dataset.taskDueDate || '');
+                if (! inheritedDates && datesInvalid(newStartDateInput.value, newDueDateInput.value)) {
+                    showAddError(dueBeforeStartMessage);
+                    return;
+                }
+                showAddError('');
 
                 const payload = {
                     title: title,
@@ -293,10 +564,7 @@
                     due_date: newDueDateInput.value === '' ? null : newDueDateInput.value,
                 };
 
-                requestOrThrow('/tasks/' + taskId + '/subtasks', 'POST', payload, 'Failed to add subtask.')
-                    .then(function (response) {
-                        return response.json();
-                    })
+                saveWithDueCheck('/tasks/' + taskId + '/subtasks', 'POST', payload, 'Failed to add subtask.')
                     .then(function (data) {
                         clearEmptyState();
                         const row = document.createElement('div');
@@ -312,17 +580,29 @@
                             + '<button type="button" class="remove-subtask-row text-[11px] text-gray-500 hover:underline">Delete</button>'
                             + '<span class="subtask-feedback text-[10px] text-gray-400"></span>'
                             + '</div>'
+                            // SOL-0022: the same view/edit markup as a
+                            // server-rendered row; the view and its raw copy
+                            // are filled below from description_html, never
+                            // through this string.
                             + '<div class="subtask-description-row mt-1 pl-5" style="display: none;">'
-                            + '<textarea rows="2" placeholder="Description" class="subtask-description-input block w-full rounded-md border border-gray-300 px-3 py-2 text-[12px] focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600"></textarea>'
+                            + '<div class="subtask-description-view-row flex items-start justify-between gap-3 rounded-md border border-gray-300 bg-white px-3 py-2">'
+                            + '<div class="subtask-description-view min-w-0 flex-1 text-[12px] text-[#1F2937]"></div>'
+                            + '<button type="button" class="edit-subtask-description-btn shrink-0 text-gray-500 hover:text-gray-700" title="Edit description" aria-label="Edit description">'
+                            + '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.5 1.5 0 0 1 2 2L5 13l-3 1 1-3z"/><path d="M9.5 4.5l2 2"/></svg>'
+                            + '</button>'
+                            + '</div>'
                             + '</div>';
+                        row.querySelector('.subtask-description-view-row').dataset.rawHtml = data.description_html || '';
+                        renderDescription(row.querySelector('.subtask-description-view'), data.description_html || '');
                         rowsEl.appendChild(row);
                         wireRow(row);
+                        announceSubtaskDueDates();
                         newTitleInput.value = '';
                         // Assignee/due date inputs stay at the parent task's
                         // defaults for the next add, per spec — not reset.
                     })
                     .catch(function (error) {
-                        alert(error.message);
+                        if (! error.cancelled) showAddError(error.message);
                     });
             });
         }

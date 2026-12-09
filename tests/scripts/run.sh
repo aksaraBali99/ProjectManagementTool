@@ -498,6 +498,28 @@ ping_check dev 255 ""
 expect_equal "an SSH failure says so" "yes" "$(has "$ping_output" "SSH itself failed")"
 ping_check dev 2 $'line one\nline two'
 expect_equal "the reply is shown on one line" "yes" "$(has "$ping_output" "reply: 'line one line two'")"
+# SOL-0029: SSH's stderr at the end of the message.
+ping_check dev 255 "" "ssh: connect to host example.com port 22: Connection timed out"
+expect_equal "an SSH failure shows SSH's reason" "yes" "$(has "$ping_output" "SSH said: 'ssh: connect to host example.com port 22: Connection timed out'")"
+ping_check dev 255 "" $'Host key verification failed.\r\n'
+expect_equal "SSH's reason is shown on one line" "yes" "$(has "$ping_output" "SSH said: 'Host key verification failed.  '")"
+expect_equal "  with nothing after the error line" "1" "$(printf '%s\n' "$ping_output" | wc -l | tr -d ' ')"
+ping_check dev 255 "" $'reason\n::add-mask::x %0A::warning::y'
+expect_equal "SSH's stderr can't start a workflow command" "1" "$(printf '%s\n' "$ping_output" | grep -c '^::')"
+expect_equal "  and its % is escaped" "yes" "$(has "$ping_output" "%250A")"
+ping_check dev 255 "" "$(printf 'b%.0s' {1..400}) Connection reset by peer"
+expect_equal "long stderr keeps its last 300 characters" "yes" "$(has "$ping_output" "SSH said: '...$(printf 'b%.0s' {1..275}) Connection reset by peer'")"
+expect_equal "  and no more" "no" "$(has "$ping_output" "$(printf 'b%.0s' {1..276})")"
+ping_check dev 255 "" "$(printf 'x%.0s' {1..300})"
+expect_equal "stderr of exactly 300 characters isn't marked as cut" "yes" "$(has "$ping_output" "SSH said: '$(printf 'x%.0s' {1..300})'")"
+ping_check production 0 "ok solava-gate dev" "gate: note"
+expect_equal "the wrong-environment error shows stderr too" "yes" "$(has "$ping_output" "SSH said: 'gate: note'")"
+ping_check dev 255 "" $' \n '
+expect_equal "blank stderr adds nothing" "no" "$(has "$ping_output" "SSH said")"
+ping_check dev 126 "" "gate: refused"
+expect_equal "the gate refusing ping shows its stderr too" "yes" "$(has "$ping_output" "SSH said: 'gate: refused'")"
+ping_check dev 0 "ok solava-gate dev" "some warning"
+expect_equal "stderr doesn't fail a good answer" "0" "$ping_code"
 
 # --- deploy.sh ----------------------------------------------------------
 #
@@ -511,8 +533,13 @@ cat >"$sandbox/bin/php" <<'STUB'
 echo "php $*" >>"$DEPLOY_TEST_LOG"
 case "$*" in
     "artisan env"*) echo "   INFO  The application environment is [staging]." ;;
-    "artisan list"*) echo "solva:db-backup              Back up the database" ;;
-    "artisan solva:db-backup"*) if [[ -n "${FAIL_BACKUP:-}" ]]; then exit 1; fi ;;
+    # OLD_BACKUP_NAME: a checkout from before SOL-0013 renamed the command;
+    # NO_BACKUP_COMMAND: one from before task #119 added it.
+    "artisan list"*)
+        if [[ -n "${NO_BACKUP_COMMAND:-}" ]]; then echo "migrate                 Run the migrations"
+        elif [[ -n "${OLD_BACKUP_NAME:-}" ]]; then echo "solva:db-backup              Back up the database"
+        else echo "solava:db-backup              Back up the database"; fi ;;
+    "artisan solava:db-backup"*|"artisan solva:db-backup"*) if [[ -n "${FAIL_BACKUP:-}" ]]; then exit 1; fi ;;
 esac
 exit 0
 STUB
@@ -559,11 +586,19 @@ line_of() { grep -n -m1 -e "$1" "$DEPLOY_TEST_LOG" | cut -d: -f1; }
 run_deploy --branch main --expect-sha "$second" --expect-env staging --maintenance --backup
 expect_equal "a full deploy succeeds" "0" "$deploy_code"
 expect_equal "it deploys the expected commit" "$second" "$(git -C "$sandbox/server" rev-parse HEAD)"
-down=$(line_of "artisan down"); backup=$(line_of "artisan solva:db-backup")
+down=$(line_of "artisan down"); backup=$(line_of "artisan solava:db-backup")
 migrate=$(line_of "artisan migrate"); up=$(line_of "artisan up")
 expect_equal "the backup runs after 'down'" "yes" "$( ((down < backup)) && echo yes || echo no)"
 expect_equal "the backup runs before the migrations" "yes" "$( ((backup < migrate)) && echo yes || echo no)"
 expect_equal "'up' runs last" "yes" "$( ((migrate < up)) && echo yes || echo no)"
+
+OLD_BACKUP_NAME=1 run_deploy --branch main --expect-sha "$second" --expect-env staging --maintenance --backup
+expect_equal "a checkout from before the rename still backs up" "0" "$deploy_code"
+expect_equal "  with its own name for the command" "yes" "$([[ -n "$(line_of "artisan solva:db-backup")" ]] && echo yes || echo no)"
+
+NO_BACKUP_COMMAND=1 run_deploy --branch main --expect-sha "$second" --expect-env staging --maintenance --backup
+expect_equal "a checkout with no backup command stops before anything" "1" "$deploy_code"
+expect_equal "  and pulls nothing" "$first" "$(git -C "$sandbox/server" rev-parse HEAD)"
 
 FAIL_BACKUP=1 run_deploy --branch main --expect-sha "$second" --expect-env staging --maintenance --backup
 expect_equal "a failed backup fails the deploy" "1" "$deploy_code"
@@ -571,7 +606,7 @@ expect_equal "a failed backup pulls nothing" "$first" "$(git -C "$sandbox/server
 expect_equal "a failed backup migrates nothing" "" "$(line_of "artisan migrate")"
 expect_equal "a failed backup runs no composer" "" "$(line_of "composer")"
 expect_equal "a failed backup brings the site back up, after the backup" "yes" \
-    "$(up=$(line_of "artisan up"); backup=$(line_of "artisan solva:db-backup"); [[ -n "$up" ]] && ((backup < up)) && echo yes || echo no)"
+    "$(up=$(line_of "artisan up"); backup=$(line_of "artisan solava:db-backup"); [[ -n "$up" ]] && ((backup < up)) && echo yes || echo no)"
 expect_equal "and says so" "yes" "$([[ "$deploy_output" == *"Nothing was pulled or migrated, and the site is up"* ]] && echo yes || echo no)"
 
 FAIL_COMPOSER=1 run_deploy --branch main --expect-sha "$second" --expect-env staging --maintenance
@@ -726,7 +761,7 @@ run_gate dev "deploy $dev2"
 expect_equal "dev: a deploy succeeds" "0" "$gate_code"
 expect_equal "dev: deploy.sh gets no extra flags" "--branch main --expect-sha $dev2 --expect-env staging" "$(cat "$GATE_TEST_ARGS")"
 expect_equal "dev: it deploys the commit" "$dev2" "$(git -C "$g/server-dev" rev-parse HEAD)"
-expect_equal "dev: no maintenance mode or backup" "" "$(line_of "artisan down")$(line_of "solva:db-backup")"
+expect_equal "dev: no maintenance mode or backup" "" "$(line_of "artisan down")$(line_of "db-backup")"
 expect_equal "deploy.sh keeps the caller's umask (the gate never sets it)" "$(umask)" "$(cat "$GATE_TEST_UMASK")"
 expect_equal "the lock is gone afterwards" "no" "$([[ -e "$dev_lock" ]] && echo yes || echo no)"
 expect_equal "no temp script is left behind" "" "$(find "$g/home/run" -name 'deploy.*' 2>/dev/null)"
@@ -739,7 +774,7 @@ run_gate production "deploy $prod2"
 expect_equal "production: a deploy succeeds" "0" "$gate_code"
 expect_equal "production: always --maintenance --backup" \
     "--branch production --expect-sha $prod2 --expect-env staging --maintenance --backup" "$(cat "$GATE_TEST_ARGS")"
-expect_equal "production: the backup ran" "yes" "$([[ -n "$(line_of "solva:db-backup")" ]] && echo yes || echo no)"
+expect_equal "production: the backup ran" "yes" "$([[ -n "$(line_of "artisan solava:db-backup")" ]] && echo yes || echo no)"
 
 run_gate dev "deploy $dev2 --dry-run"
 expect_equal "dev dry run: --dry-run passes through" "--branch main --expect-sha $dev2 --expect-env staging --dry-run" "$(cat "$GATE_TEST_ARGS")"

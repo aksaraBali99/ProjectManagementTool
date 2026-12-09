@@ -1,4 +1,8 @@
 {
+  "_media-size-CkzjdY19.js": {
+    "file": "assets/media-size-CkzjdY19.js",
+    "name": "media-size"
+  },
   "node_modules/@fontsource/inter/files/inter-cyrillic-400-normal.woff": {
     "file": "assets/inter-cyrillic-400-normal-HOLc17fK.woff",
     "src": "node_modules/@fontsource/inter/files/inter-cyrillic-400-normal.woff"
@@ -182,7 +186,7 @@
     "src": "node_modules/intl-tel-input/dist/img/flags@2x.webp"
   },
   "resources/css/app.css": {
-    "file": "assets/app-BtJmUc-Y.css",
+    "file": "assets/app-iuIrngFV.css",
     "name": "app",
     "names": [
       "app.css"
@@ -235,7 +239,7 @@
     ]
   },
   "resources/js/app.js": {
-    "file": "assets/app-BSt5n-x4.js",
+    "file": "assets/app-8lP-SfMU.js",
     "name": "app",
     "src": "resources/js/app.js",
     "isEntry": true,
@@ -258,10 +262,13 @@
     ]
   },
   "resources/js/code-highlight.js": {
-    "file": "assets/code-highlight-C7ppvf0-.js",
+    "file": "assets/code-highlight-u1YgBG_O.js",
     "name": "code-highlight",
     "src": "resources/js/code-highlight.js",
-    "isDynamicEntry": true
+    "isDynamicEntry": true,
+    "imports": [
+      "resources/js/app.js"
+    ]
   },
   "resources/js/file-chip-status.js": {
     "file": "assets/file-chip-status-W6W-yJUa.js",
@@ -276,7 +283,7 @@
     "isDynamicEntry": true
   },
   "resources/js/lightbox.js": {
-    "file": "assets/lightbox-uivaYhrk.js",
+    "file": "assets/lightbox-C6irODiX.js",
     "name": "lightbox",
     "src": "resources/js/lightbox.js",
     "isDynamicEntry": true
@@ -288,18 +295,23 @@
     "isDynamicEntry": true
   },
   "resources/js/rich-text-editor.js": {
-    "file": "assets/rich-text-editor-DA8Be0-M.js",
+    "file": "assets/rich-text-editor-DbaygUrF.js",
     "name": "rich-text-editor",
     "src": "resources/js/rich-text-editor.js",
     "isDynamicEntry": true,
     "imports": [
-      "resources/js/code-highlight.js"
+      "resources/js/app.js",
+      "resources/js/code-highlight.js",
+      "_media-size-CkzjdY19.js"
     ]
   },
   "resources/js/video-thumbnail.js": {
-    "file": "assets/video-thumbnail-DBUTopwE.js",
+    "file": "assets/video-thumbnail-DCLNVazk.js",
     "name": "video-thumbnail",
     "src": "resources/js/video-thumbnail.js",
-    "isDynamicEntry": true
+    "isDynamicEntry": true,
+    "imports": [
+      "_media-size-CkzjdY19.js"
+    ]
   }
 }

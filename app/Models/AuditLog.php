@@ -69,6 +69,16 @@ class AuditLog extends Model
     }
 
     /**
+     * Who made the change, as notifications name them ("Task status
+     * changed by Budi Santoso: ..."). "Someone" when the row has no user
+     * or that user no longer exists.
+     */
+    public function actorName(): string
+    {
+        return $this->user?->name ?? 'Someone';
+    }
+
+    /**
      * Null for the overwhelming majority of rows — only set on entries
      * produced by a bulk Import commit, matched by the UUID string stored
      * in both this column and changes['import_batch_id'].
@@ -124,6 +134,68 @@ class AuditLog extends Model
         $parent = in_array($this->entity_type, ['subtask', 'comment'], true) ? $this->parentTask($record) : null;
 
         return $parent === null ? $own : $parent->display_title.' › '.$own;
+    }
+
+    /** SOL-0030: how many characters of a comment a notification shows. */
+    public const NOTIFICATION_PREVIEW_LENGTH = 200;
+
+    /**
+     * SOL-0030: what a notification (the in-app message, the email's
+     * subject and label line) calls the record. A comment by its task
+     * alone ("BGS-0012 Fix invoice PDF layout"), since the notification
+     * goes on to show the comment's preview and the snippet in
+     * entityLabel() would repeat it; anything else, or a comment whose
+     * task is gone, by entityLabel(). entityLabel() itself (the Audit
+     * Trail, the in-app data['entity_label']) is unchanged.
+     */
+    public function notificationLabel(): string
+    {
+        if ($this->entity_type === 'comment' && ($comment = Comment::find($this->entity_id))) {
+            $task = $this->parentTask($comment);
+
+            if ($task !== null) {
+                return $task->display_title;
+            }
+        }
+
+        return $this->entityLabel();
+    }
+
+    /**
+     * SOL-0030: what a notification (in-app or email) says changed. For a
+     * comment, a short preview of it: its first NOTIFICATION_PREVIEW_LENGTH
+     * characters of plain text, on one line, ending in "..." when cut. Read
+     * from this row, so it's the text as posted, even for a queued email
+     * sent after an edit. Comments can be up to 200,000 characters, and
+     * every recipient's row and email used to carry all of it. Anything
+     * else: describeChanges(), unchanged, which is also what the Audit
+     * Trail still shows for comments in full.
+     */
+    public function notificationSummary(): string
+    {
+        $body = $this->getAttribute('changes')['body'] ?? null;
+
+        // Only a posted comment stores its body as plain text; an edited
+        // one stores an old/new pair, and anything else has no body.
+        if ($this->action !== 'comment.created' || ! is_string($body)) {
+            return $this->describeChanges();
+        }
+
+        return self::commentPreview($body);
+    }
+
+    /**
+     * SOL-0030: a comment body's notification preview — its first
+     * NOTIFICATION_PREVIEW_LENGTH characters of plain text, on one line,
+     * ending in "..." when cut; "(no text)" for a comment of only an image
+     * or attachment. Shared by notificationSummary() and the @mention
+     * notification, so both read the same.
+     */
+    public static function commentPreview(string $body): string
+    {
+        $text = Str::squish(RichText::plainText($body));
+
+        return $text === '' ? '(no text)' : Str::limit($text, self::NOTIFICATION_PREVIEW_LENGTH);
     }
 
     /** A subtask's or comment's task, deactivated ones included. */

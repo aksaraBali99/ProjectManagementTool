@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AuditLog;
 use App\Models\Comment;
 use App\Models\Task;
 use App\Models\User;
@@ -10,6 +11,7 @@ use App\Policies\CommentPolicy;
 use App\Support\RichText;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 
@@ -102,13 +104,29 @@ class CommentController extends Controller
         // guesses what mentioned_user_ids says, for a reply or a
         // top-level comment alike - both go through the exact same
         // syncMentions() call below.
-        $comment = $task->comments()->create([
-            'user_id' => auth()->id(),
-            'parent_comment_id' => $parentCommentId,
-            'body' => $body,
-        ]);
+        //
+        // SOL-0030: the mentions are worked out before saving, so the
+        // comment's own "Comment added" notification (sent as it's saved,
+        // by CommentObserver) leaves them out of the bell: a mentioned
+        // person gets one in-app notification, the mention, not both. The
+        // save and the mentions are one transaction, so they can't end up
+        // with neither; the queued email waits for the commit
+        // (AuditEventMailNotification::afterCommit()).
+        $mentionIds = $this->eligibleMentionIds($task, $data['mentioned_user_ids'] ?? [], auth()->id(), auth()->user());
 
-        $this->syncMentions($comment, $task, $data['mentioned_user_ids'] ?? []);
+        $comment = DB::transaction(function () use ($task, $parentCommentId, $body, $mentionIds) {
+            $comment = $task->comments()->make([
+                'user_id' => auth()->id(),
+                'parent_comment_id' => $parentCommentId,
+                'body' => $body,
+            ]);
+            $comment->pendingMentionIds = $mentionIds;
+            $comment->save();
+
+            $this->syncMentions($comment, $task, $mentionIds, auth()->user());
+
+            return $comment;
+        });
 
         return response()->json([
             'comment' => [
@@ -150,7 +168,12 @@ class CommentController extends Controller
 
         $comment->update(['body' => $this->cleanBody($data['body'])]);
 
-        $this->syncMentions($comment, $comment->task, $data['mentioned_user_ids'] ?? []);
+        $this->syncMentions(
+            $comment,
+            $comment->task,
+            $this->eligibleMentionIds($comment->task, $data['mentioned_user_ids'] ?? [], $comment->user_id, auth()->user()),
+            auth()->user(),
+        );
 
         return response()->json(['comment' => [
             'id' => $comment->id,
@@ -223,6 +246,36 @@ class CommentController extends Controller
     }
 
     /**
+     * Syncs the pivot to $eligibleIds (already filtered by
+     * eligibleMentionIds(), by both callers) and notifies only newly
+     * attached rows. sync()'s 'attached' list is what makes "mention the
+     * same person twice" and "re-save an unchanged mention on edit" both
+     * notify at most once — a dedupe already handled by the pivot itself,
+     * not something this method needs to track separately.
+     *
+     * $actor is whoever is saving the comment: its author when posting,
+     * but possibly an owner or super admin editing someone else's comment
+     * (CommentPolicy::update()). SOL-0030: the notification names them,
+     * and carries the comment's short preview.
+     *
+     * @param  list<int>  $eligibleIds
+     */
+    private function syncMentions(Comment $comment, Task $task, array $eligibleIds, User $actor): void
+    {
+        $result = $comment->mentionedUsers()->sync($eligibleIds);
+
+        if (empty($result['attached'])) {
+            return;
+        }
+
+        $preview = AuditLog::commentPreview($comment->body);
+
+        User::whereIn('id', $result['attached'])->get()->each(
+            fn (User $user) => $user->notify(new MentionedInCommentNotification($task, $actor, $preview))
+        );
+    }
+
+    /**
      * Validates the submitted mention IDs against who's actually eligible
      * for this task — Task::viewableUsers(), the exact set of people who
      * could pass TaskPolicy::view() for this task, NOT the broader
@@ -231,32 +284,25 @@ class CommentController extends Controller
      * the same thing here, which was a real permission leak: a staff
      * member attached to the project but lacking department access to
      * this specific task could be mentioned into (and notified about) a
-     * task they can't actually open. Then syncs the pivot and notifies
-     * only newly attached rows. sync()'s 'attached' list is what makes
-     * "mention the same person twice" and "re-save an unchanged mention
-     * on edit" both notify at most once — a dedupe already handled by the
-     * pivot itself, not something this method needs to track separately.
+     * task they can't actually open. Neither the comment's author nor
+     * $actor, whoever is saving it (SOL-0030), is ever mentioned.
+     *
+     * SOL-0030: split out of syncMentions() so store() can know who will
+     * be mentioned before the comment is saved.
+     *
+     * @param  array<int, mixed>  $mentionedIds
+     * @return list<int>
      */
-    private function syncMentions(Comment $comment, Task $task, array $mentionedIds): void
+    private function eligibleMentionIds(Task $task, array $mentionedIds, int $authorId, User $actor): array
     {
         $viewableUserIds = $task->viewableUsers()->pluck('id')->all();
 
-        $eligibleIds = collect($mentionedIds)
+        return collect($mentionedIds)
             ->map(fn ($id) => (int) $id)
             ->unique()
-            ->filter(fn ($id) => $id !== $comment->user_id && in_array($id, $viewableUserIds, true))
+            ->filter(fn ($id) => $id !== $authorId && $id !== $actor->id && in_array($id, $viewableUserIds, true))
             ->values()
             ->all();
-
-        $result = $comment->mentionedUsers()->sync($eligibleIds);
-
-        if (empty($result['attached'])) {
-            return;
-        }
-
-        User::whereIn('id', $result['attached'])->get()->each(
-            fn (User $user) => $user->notify(new MentionedInCommentNotification($task))
-        );
     }
 
     /**

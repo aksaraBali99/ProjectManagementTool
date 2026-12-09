@@ -44,8 +44,20 @@ class ImportValidationContext
     /** @var array<string, true> */
     public array $blockedProjectKeys = [];
 
-    /** @var array<int, array{title: string, companyName: string, projectName: string, blocked: bool}> Task Ref => info */
+    /** @var array<int, array{title: string, companyName: string, projectName: string, blocked: bool, startDate: ?string, dueDate: ?string, existingTaskId: ?int, rowNumber: ?int}> Task Ref => info */
     public array $taskRefs = [];
+
+    /** @var array<int, true> Task Ref => a subtask in this file will move its due date out (SOL-0022) */
+    public array $extendedTaskRefs = [];
+
+    /**
+     * SOL-0026: "company|project|title" (normalized) => the first Tasks row
+     * with it, so a later row with the same Project and Title in the same
+     * file is an error instead of quietly merging into the first.
+     *
+     * @var array<string, array{taskRef: int, rowNumber: int}>
+     */
+    public array $taskTitleKeysSeen = [];
 
     /** @var array<string, int> prefix => highest employee_id number claimed so far this pass */
     public array $employeeIdClaimed = [];

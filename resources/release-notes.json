@@ -1,6 +1,84 @@
 {
     "releases": [
         {
+            "version": "v2026.12.1",
+            "date": "2026-12-09",
+            "summary": "Notifications that only reach the right people, say who made the change and show a short preview; zoom in the image viewer; images that can be resized taller; safer bulk imports; and due date rules, rich-text subtask descriptions and comment fixes.",
+            "tasks": [
+                {
+                    "code": "SOL-0030",
+                    "type": "Enhancement",
+                    "title": "Notification fixes",
+                    "before": "You were notified about your own changes and comments, and notifications didn't say who made the change. A personal Status, Priority or Comment rule sent you events from every task in every company, including tasks you couldn't open, with the whole comment text. When one save changed several fields, only the new assignee heard about it. A comment notification repeated the comment, and a user mentioned in a comment got two notifications for it.",
+                    "after": "You're no longer notified about your own changes or comments. Notifications say who made the change (\"Task status changed by Budi Santoso: ...\"), with their avatar on the Notifications page and a \"Changed by\" line in the email. They only go to people who can open the task (and, for comments, see its comments).\nPersonal Status, Priority and Comment notifications now cover only tasks you are involved in. Managers and owners can switch to 'All tasks I can see' on the Notification settings page.\nOne save that changes several fields notifies the watchers of each, once per person and channel; the previous assignee hears about their old task's status change in that save. Comment notifications show a 200-character preview instead of the whole comment. A user mentioned in a new comment gets one notification, the mention, with the preview; a \"Comment added\" email still goes if their settings ask for it.",
+                    "prs": [
+                        174,
+                        175,
+                        176,
+                        177,
+                        178,
+                        179,
+                        180
+                    ]
+                },
+                {
+                    "code": "SOL-0034",
+                    "type": "Enhancement",
+                    "title": "Zoom in the image viewer",
+                    "before": "Clicking an image in a task description, comment, subtask or the task list preview opened it shrunk to fit the screen, with no way to zoom in, so small text in a large screenshot couldn't be read.",
+                    "after": "The image viewer opens at fit as before and can zoom from 100% to 500% (or the image's full size, when bigger): with the − / + / Fit buttons next to the close button, the mouse wheel or a trackpad pinch, the + , - and 0 keys, or a double-click (or double-tap) for 200% at that point. When zoomed, drag to move around; on a phone or tablet, pinch with two fingers. Videos open as before.",
+                    "pr": 184
+                },
+                {
+                    "code": "SOL-0022",
+                    "type": "Bugfix",
+                    "title": "Due dates, subtask descriptions and editor fixes",
+                    "before": "A due date could be earlier than the start date, and a subtask could be due after its task, in the app and in the bulk import. Subtask descriptions were plain text. @mentions only highlighted after a refresh once a comment was edited. A comment sent after the session had expired showed \"Unauthenticated.\" and the text was lost. The Description field could autosave \"Resolving link…\", Escape in the link box closed the whole edit, and users without document permissions saw a link as plain text.",
+                    "after": "A due date can't be earlier than the start date. A subtask due after its task asks to move the task's due date out to match (the bulk import moves it and shows a warning first). Subtask descriptions are rich text, with links, formatting and link chips, up to 16,000 characters. @mentions highlight as soon as a comment is saved. A comment, reply or edit sent after the session expired is kept: you're taken to sign in and it's posted when you come back. The Description field no longer autosaves a half-made link, Escape in the link box keeps the edit open, and everyone gets a clickable link.",
+                    "prs": [
+                        168,
+                        169,
+                        171,
+                        172,
+                        173
+                    ]
+                },
+                {
+                    "code": "SOL-0026",
+                    "type": "Bugfix",
+                    "title": "Bulk import: no duplicates, task codes in the summary",
+                    "before": "Two rows with the same project and title in one file were merged into one task, importing a file again duplicated the subtasks, documents and comments a task already had, and a title only matched an existing task with the same capitals.",
+                    "after": "Two rows with the same project and title in one file are refused. Importing a file again skips the subtasks, documents and comments a task already has. Existing tasks are matched ignoring capitals, and the summary page lists the imported tasks with their codes.",
+                    "pr": 182
+                },
+                {
+                    "code": "SOL-0033",
+                    "type": "Bugfix",
+                    "title": "Images can be resized taller",
+                    "before": "In a task description, comment or subtask, dragging an image's handle down made it wider while its height stayed at about 320px, so it was saved stretched out of shape. A resized video could grow past the column.",
+                    "after": "Images can be resized taller than 320px and keep their shape from every handle, stopping at the column's edge. Videos keep their shape and stop at the column too, and a resized image shown in a narrower column is no longer squashed.",
+                    "pr": 183
+                },
+                {
+                    "code": "SOL-0013",
+                    "type": "Chore",
+                    "title": "Solava spelled the same everywhere, document picker buttons on top",
+                    "after": "The app's commands are named solava:* (the old names still work). In a task's Attach document picker, Upload a new file and Add a link sit above the document list, which scrolls in its own box.",
+                    "prs": [
+                        170,
+                        181
+                    ]
+                },
+                {
+                    "code": "SOL-0029",
+                    "type": "Chore",
+                    "title": "Clearer deploy check errors",
+                    "after": "When the deploy's connection check to the server fails, it says why (for example, the connection timed out or the server's key changed) instead of only an exit code.",
+                    "pr": 167
+                }
+            ]
+        },
+        {
             "version": "v2026.11.2",
             "date": "2026-11-23",
             "summary": "The Kanban board grouped by project, with the projects you leave open remembered for you, and the release number next to the app name; plus a deploy-only gate for the server's deploy keys and task codes in the release tooling.",

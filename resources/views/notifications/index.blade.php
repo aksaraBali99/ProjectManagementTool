@@ -13,6 +13,14 @@
                 @php $wasUnread = $originallyUnreadIds->contains($notification->id) @endphp
                 <li class="flex items-start gap-3 px-4 py-3 {{ $wasUnread ? 'bg-[#ECFDF5]' : '' }}">
                     <span class="mt-1 h-1.5 w-1.5 shrink-0 rounded-full {{ $wasUnread ? 'bg-brand-600' : 'bg-transparent' }}"></span>
+                    @if ($notification->data['actor_id'] ?? null)
+                        {{-- SOL-0030: who made the change, from the name stored with
+                             the notification (not looked up again), so the initials
+                             match the message even after a rename. Older rows have
+                             no actor_id and show no avatar. --}}
+                        @php $actor = (new \App\Models\User)->forceFill(['id' => $notification->data['actor_id'], 'name' => $notification->data['actor_name'] ?? 'Someone']) @endphp
+                        <x-avatar :user="$actor" size="24px" />
+                    @endif
                     <div class="min-w-0 flex-1">
                         @if ($notification->data['link'] ?? null)
                             <a href="{{ $notification->data['link'] }}" class="text-[12px] font-medium text-[#1F2937] hover:underline">

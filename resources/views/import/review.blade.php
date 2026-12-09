@@ -57,11 +57,28 @@
     </div>
 
     @foreach ($rowsBySheet as $sheetName => $rows)
-        @if ($rows->isNotEmpty())
+        @php
+            // SOL-0026: the hidden No Change rows, said under the sheet's
+            // header. For a task's subtasks, documents and comments they're
+            // ones the task already has, which the commit skips; a sheet
+            // whose rows are all of those still shows, just with this line.
+            $noChangeCount = $noChangeCountsBySheet[$sheetName] ?? 0;
+            $isChildSheet = in_array($sheetName, ['Subtasks', 'Task Documents', 'Task Comments'], true);
+            $rowsWord = $noChangeCount === 1 ? 'row' : 'rows';
+            $noChangeLine = $noChangeCount === 0 ? null
+                : ($isChildSheet
+                    ? "{$noChangeCount} {$rowsWord} already ".($noChangeCount === 1 ? 'exists' : 'exist').' and will be skipped.'
+                    : "{$noChangeCount} {$rowsWord} ".($noChangeCount === 1 ? 'has' : 'have').' no changes.');
+        @endphp
+        @if ($rows->isNotEmpty() || $noChangeLine)
             <div class="mt-4 overflow-hidden rounded-lg border border-gray-200">
-                <div class="border-b border-gray-200 bg-gray-50 px-3 py-2">
+                <div class="border-gray-200 bg-gray-50 px-3 py-2 {{ $rows->isNotEmpty() ? 'border-b' : '' }}">
                     <h2 class="text-[11px] font-semibold uppercase tracking-[0.05em] text-gray-600">{{ $sheetName }} ({{ $rows->count() }})</h2>
+                    @if ($noChangeLine)
+                        <p class="import-no-change-line mt-0.5 text-[11px] text-gray-500">{{ $noChangeLine }}</p>
+                    @endif
                 </div>
+                @if ($rows->isNotEmpty())
                 <table class="w-full md:min-w-full md:divide-y md:divide-gray-200">
                     <x-table-header bg="white">
                         <x-th>Row</x-th>
@@ -94,6 +111,7 @@
                         @endforeach
                     </tbody>
                 </table>
+                @endif
             </div>
         @endif
     @endforeach

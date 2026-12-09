@@ -7,7 +7,10 @@ use App\Enums\TaskStatus;
 use App\Http\Requests\Tasks\Concerns\ValidatesTaskAssignment;
 use App\Models\Department;
 use App\Models\Project;
+use App\Models\Subtask;
+use App\Support\DateRange;
 use App\Support\RichText;
+use App\Support\TaskDueDateExtension;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -27,7 +30,10 @@ class StoreTaskRequest extends FormRequest
             ->map(fn ($row) => is_array($row) ? $row : [])
             ->map(fn ($row) => [
                 'title' => trim((string) ($row['title'] ?? '')),
-                'description' => trim((string) ($row['description'] ?? '')) ?: null,
+                // SOL-0022: through the same sanitizer as every other subtask
+                // description write (SubtaskController). The textarea here
+                // sends plain text, which normalize() keeps as it is.
+                'description' => RichText::normalize(trim((string) ($row['description'] ?? ''))),
                 'assignee_id' => $row['assignee_id'] ?: null,
                 'due_date' => $row['due_date'] ?: null,
             ])
@@ -58,10 +64,16 @@ class StoreTaskRequest extends FormRequest
             'due_date' => ['nullable', 'date'],
             'subtasks' => ['array'],
             'subtasks.*.title' => ['required', 'string', 'max:255'],
-            'subtasks.*.description' => ['nullable', 'string'],
+            // Checked on the cleaned value (prepareForValidation() above).
+            'subtasks.*.description' => ['nullable', 'string', 'max:'.Subtask::MAX_DESCRIPTION_LENGTH],
             'subtasks.*.assignee_id' => ['nullable', 'integer', 'exists:users,id'],
             'subtasks.*.due_date' => ['nullable', 'date'],
         ];
+    }
+
+    public function messages(): array
+    {
+        return ['subtasks.*.description.max' => Subtask::TOO_LONG_MESSAGE];
     }
 
     public function attributes(): array
@@ -107,5 +119,32 @@ class StoreTaskRequest extends FormRequest
                 }
             }
         });
+
+        $validator->after(function (Validator $validator) {
+            if ($validator->errors()->isNotEmpty() || $this->boolean(TaskDueDateExtension::FLAG)) {
+                return;
+            }
+
+            $newDue = $this->extendedDueDate();
+            if ($newDue !== null) {
+                $validator->errors()->add('due_date', TaskDueDateExtension::newTaskMessage(DateRange::normalize($this->input('due_date')), $newDue));
+            }
+        });
+    }
+
+    /**
+     * SOL-0022: the due date this task needs so that no subtask is due
+     * after it, or null when its own is fine (or it has none: no due
+     * date, no limit). Without the extend_task_due_date flag the request
+     * is refused (above) and the page asks the user; with it, store()
+     * creates the task with this date.
+     */
+    public function extendedDueDate(): ?string
+    {
+        $taskDue = DateRange::normalize($this->input('due_date'));
+        $latest = DateRange::latest(collect($this->input('subtasks', []))
+            ->map(fn (array $subtask) => DateRange::normalize($subtask['due_date'] ?? null)));
+
+        return $taskDue !== null && $latest !== null && $latest > $taskDue ? $latest : null;
     }
 }

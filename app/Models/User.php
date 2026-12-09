@@ -225,6 +225,26 @@ class User extends Authenticatable
     }
 
     /**
+     * SOL-0030: super admin, owner, or management in this company — who
+     * may have a personal notification rule reach "All tasks I can see"
+     * there (NotificationScope::All).
+     */
+    public function isManagementOrAboveIn(int $organizationId): bool
+    {
+        return $this->hasGlobalRole() || $this->isManagementInOrg($organizationId);
+    }
+
+    /**
+     * SOL-0030: super admin, owner, or management in at least one company —
+     * who is offered the notification scope choice on the settings page.
+     */
+    public function isManagementOrAboveAnywhere(): bool
+    {
+        return $this->hasGlobalRole()
+            || $this->orgMemberships()->whereHas('role', fn ($query) => $query->where('slug', Role::MANAGEMENT))->exists();
+    }
+
+    /**
      * Query-builder equivalent of hasGlobalRole() — users holding
      * super_admin and/or owner (Role::GLOBAL_SLUGS) via user_roles. These
      * users are never scoped to a single company via org_members, so

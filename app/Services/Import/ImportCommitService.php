@@ -4,6 +4,7 @@ namespace App\Services\Import;
 
 use App\Enums\DocumentAccessLevel;
 use App\Enums\ImportBatchStatus;
+use App\Enums\ImportRowAction;
 use App\Enums\Priority;
 use App\Enums\ProjectStatus;
 use App\Enums\TaskStatus;
@@ -19,6 +20,7 @@ use App\Models\Task;
 use App\Models\User;
 use App\Services\CompanyRoleSyncer;
 use App\Support\Access\AccessProfileCache;
+use App\Support\TaskDueDateExtension;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -392,6 +394,7 @@ class ImportCommitService
         DB::transaction(function () use ($batch, $importer, $batchUuid, $resolution, $summary) {
             $this->commitTasks($batch, $resolution, $summary);
             $this->commitSubtasks($batch, $resolution, $summary);
+            $this->extendTaskDueDates($resolution, $summary);
             $this->commitTaskDocuments($batch, $importer, $batchUuid, $resolution, $summary);
             $this->commitTaskComments($batch, $importer, $resolution, $summary);
         });
@@ -400,6 +403,8 @@ class ImportCommitService
     private function commitTasks(ImportBatch $batch, ImportCommitResolution $resolution, ImportCommitSummary $summary): void
     {
         $rows = $this->commitEligibleRows($batch, 'Tasks');
+        /** @var array<int, array<string, int>> project id => title key => task id */
+        $taskIdsByTitle = [];
 
         foreach ($rows as $row) {
             $data = $row->raw_data;
@@ -442,16 +447,29 @@ class ImportCommitService
                 }
             }
 
-            $existingTask = Task::withoutGlobalScopes()->where('project_id', $projectId)->where('title', $data['title'])->first();
+            // SOL-0026: matched by ExistingTaskChildren::titleKey() in PHP,
+            // exactly as the review does, not in SQL, where MySQL's collation
+            // and SQLite's LOWER() would each match differently. Each
+            // project's titles are loaded once; a task created earlier in
+            // this loop joins its project's list (the validator already
+            // refuses two rows with the same Project and Title in one file).
+            $titleKey = ExistingTaskChildren::titleKey($data['title']);
+            $taskIdsByTitle[$projectId] ??= ExistingTaskChildren::projectTaskIdsByTitle($projectId);
+            $existingTaskId = $taskIdsByTitle[$projectId][$titleKey] ?? null;
+            $existingTask = $existingTaskId ? Task::withoutGlobalScopes()->find($existingTaskId) : null;
 
             if ($existingTask) {
                 $existingTask->update($attributes);
                 $task = $existingTask;
-                $summary->increment('Tasks', 'updated');
+                $kind = $existingTask->wasChanged() ? 'updated' : 'unchanged';
             } else {
                 $task = Task::create($attributes);
-                $summary->increment('Tasks', 'created');
+                $kind = 'created';
+                $taskIdsByTitle[$projectId][$titleKey] = $task->id;
             }
+
+            $summary->increment('Tasks', $kind);
+            $summary->recordTask($task->id, $kind);
 
             $resolution->taskIdsByRef[$taskRef] = $task->id;
             $row->update(['entity_id' => $task->id]);
@@ -461,10 +479,30 @@ class ImportCommitService
     private function commitSubtasks(ImportBatch $batch, ImportCommitResolution $resolution, ImportCommitSummary $summary): void
     {
         $rows = $this->commitEligibleRows($batch, 'Subtasks');
+        // SOL-0026: what each task already has, checked again here (the
+        // source of truth: the review may be stale, e.g. another batch
+        // committed in between). One query for all the file's tasks.
+        $existing = ExistingTaskChildren::subtasks($this->taskIdsFor($rows, $resolution));
 
         foreach ($rows as $row) {
             $data = $row->raw_data;
             $task = Task::withoutGlobalScopes()->find($resolution->taskIdsByRef[(int) $data['task_ref']]);
+            $titleKey = ExistingTaskChildren::titleKey($data['title']);
+
+            // Already on the task: not created again, its dates and
+            // assignee untouched, so it can't move the task's due date.
+            if ($existingId = $existing[$task->id][$titleKey] ?? null) {
+                $summary->increment('Subtasks', 'skipped');
+                $row->update(['entity_id' => $existingId]);
+
+                continue;
+            }
+
+            if ($this->wasAlreadyOnTask($row)) {
+                $summary->increment('Subtasks', 'skipped');
+
+                continue;
+            }
 
             $subtask = $task->subtasks()->create([
                 'title' => $data['title'],
@@ -475,18 +513,55 @@ class ImportCommitService
                 'start_date' => $this->parseDate($data['start_date'] ?? null) ?? $task->start_date,
             ]);
 
+            $existing[$task->id][$titleKey] = $subtask->id;
             $summary->increment('Subtasks', 'created');
             $row->update(['entity_id' => $subtask->id]);
+        }
+    }
+
+    /**
+     * SOL-0022: a task is never left due before one of its subtasks. In
+     * the app the user confirms moving the date; an import can't ask, so
+     * every task this file touched is moved out to its latest subtask's
+     * due date (subtasks it already had included), as the review page
+     * warned (ImportValidator). Saved through the model, so the audit log
+     * records it, tagged with this batch.
+     */
+    private function extendTaskDueDates(ImportCommitResolution $resolution, ImportCommitSummary $summary): void
+    {
+        foreach (array_unique($resolution->taskIdsByRef) as $taskId) {
+            $task = Task::withoutGlobalScopes()->find($taskId);
+            // SOL-0026: a task the row left unchanged but whose due date
+            // moves out here was changed after all.
+            if ($task && TaskDueDateExtension::extend($task) !== null) {
+                $summary->markTaskUpdated($task->id);
+            }
         }
     }
 
     private function commitTaskDocuments(ImportBatch $batch, User $importer, string $batchUuid, ImportCommitResolution $resolution, ImportCommitSummary $summary): void
     {
         $rows = $this->commitEligibleRows($batch, 'Task Documents');
+        // SOL-0026: the links each task already has (see commitSubtasks()).
+        $existing = ExistingTaskChildren::documents($this->taskIdsFor($rows, $resolution));
 
         foreach ($rows as $row) {
             $data = $row->raw_data;
             $task = Task::withoutGlobalScopes()->find($resolution->taskIdsByRef[(int) $data['task_ref']]);
+            $linkKey = ExistingTaskChildren::linkKey($data['link']);
+
+            if ($existingId = $existing[$task->id][$linkKey] ?? null) {
+                $summary->increment('Task Documents', 'skipped');
+                $row->update(['entity_id' => $existingId]);
+
+                continue;
+            }
+
+            if ($this->wasAlreadyOnTask($row)) {
+                $summary->increment('Task Documents', 'skipped');
+
+                continue;
+            }
 
             $document = Document::create([
                 'organization_id' => $task->organization_id,
@@ -505,6 +580,7 @@ class ImportCommitService
                 'access_level' => DocumentAccessLevel::Internal->value,
             ]);
 
+            $existing[$task->id][$linkKey] = $document->id;
             $summary->increment('Task Documents', 'created');
             $row->update(['entity_id' => $document->id]);
         }
@@ -513,10 +589,31 @@ class ImportCommitService
     private function commitTaskComments(ImportBatch $batch, User $importer, ImportCommitResolution $resolution, ImportCommitSummary $summary): void
     {
         $rows = $this->commitEligibleRows($batch, 'Task Comments');
+        // SOL-0026: the comments each task already has with one of this
+        // file's bodies (see commitSubtasks()). Only comments that existed
+        // before this commit count: the same comment twice in one file is
+        // allowed and both are created.
+        $existing = ExistingTaskChildren::comments(
+            $this->taskIdsFor($rows, $resolution),
+            $rows->pluck('raw_data.body')->filter()->values()->all(),
+        );
 
         foreach ($rows as $row) {
             $data = $row->raw_data;
             $task = Task::withoutGlobalScopes()->find($resolution->taskIdsByRef[(int) $data['task_ref']]);
+
+            if ($existingId = $existing[$task->id][ExistingTaskChildren::bodyKey($data['body'])] ?? null) {
+                $summary->increment('Task Comments', 'skipped');
+                $row->update(['entity_id' => $existingId]);
+
+                continue;
+            }
+
+            if ($this->wasAlreadyOnTask($row)) {
+                $summary->increment('Task Comments', 'skipped');
+
+                continue;
+            }
 
             $comment = $task->comments()->create([
                 'user_id' => $importer->id,
@@ -529,6 +626,34 @@ class ImportCommitService
     }
 
     // -- shared helpers --------------------------------------------------
+
+    /**
+     * SOL-0026: a child row the review showed as already on its task
+     * (no_change) that no longer is: removed in the app before Import was
+     * clicked. It isn't created again: whoever removed it likely meant to,
+     * and the review skipped its date checks (they don't apply to a row
+     * that's skipped), so creating it now would add values nobody checked.
+     */
+    private function wasAlreadyOnTask(ImportRow $row): bool
+    {
+        return $row->resolved_action === ImportRowAction::NoChange;
+    }
+
+    /**
+     * SOL-0026: the tasks a child sheet's rows belong to (by Task Ref).
+     *
+     * @param  Collection<int, ImportRow>  $rows
+     * @return list<int>
+     */
+    private function taskIdsFor(Collection $rows, ImportCommitResolution $resolution): array
+    {
+        return $rows
+            ->map(fn (ImportRow $row) => $resolution->taskIdsByRef[(int) $row->raw_data['task_ref']] ?? null)
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+    }
 
     /**
      * @return Collection<int, ImportRow>

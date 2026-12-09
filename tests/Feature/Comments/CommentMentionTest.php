@@ -81,20 +81,23 @@ test('mentioning a project member in a comment notifies them once, even if menti
     Notification::assertSentToTimes($mentioned, MentionedInCommentNotification::class, 1);
 });
 
-test('the mention notification links to the task edit page and names the task', function () {
+test('the mention notification links to the task edit page and names the task and who mentioned them', function () {
     Notification::fake();
     $mentioned = makeProjectMember($this->projectA, $this->deptA);
 
     $this->actingAs($this->management)->postJson("/tasks/{$this->task->id}/comments", [
-        'body' => '@'.$mentioned->name,
+        'body' => 'Please review @'.$mentioned->name,
         'mentioned_user_ids' => [$mentioned->id],
     ])->assertCreated();
 
-    Notification::assertSentTo($mentioned, function (MentionedInCommentNotification $notification) {
+    Notification::assertSentTo($mentioned, function (MentionedInCommentNotification $notification) use ($mentioned) {
         $data = $notification->toDatabase($notification);
 
-        // task #118 phase 4: the task's code before the quoted title.
-        return $data['message'] === 'You are mentioned in task '.$this->task->fresh()->code.' "Ship the launch page".'
+        // task #118 phase 4: the task's code before the quoted title;
+        // SOL-0030: then the comment's preview.
+        return $data['message'] === $this->management->name.' mentioned you in task '.$this->task->fresh()->code.' "Ship the launch page": Please review @'.$mentioned->name
+            && $data['actor_id'] === $this->management->id
+            && $data['actor_name'] === $this->management->name
             && $data['link'] === route('tasks.edit', $this->task->id);
     });
 });
@@ -164,4 +167,45 @@ test('removing a mention on edit drops the pivot row without notifying anyone ne
 
     expect(Comment::find($created['id'])->mentionedUsers()->count())->toBe(0);
     Notification::assertSentToTimes($mentioned, MentionedInCommentNotification::class, 1);
+});
+
+test('an owner adding a mention while editing someone else\'s comment is named as the one who mentioned them', function () {
+    Notification::fake();
+    $owner = createOwner();
+    $mentioned = makeProjectMember($this->projectA, $this->deptA);
+
+    $created = $this->actingAs($this->management)->postJson("/tasks/{$this->task->id}/comments", [
+        'body' => 'Draft from management',
+    ])->json('comment');
+
+    $this->actingAs($owner)->putJson("/comments/{$created['id']}", [
+        'body' => 'Draft from management @'.$mentioned->name,
+        'mentioned_user_ids' => [$mentioned->id],
+    ])->assertOk();
+
+    Notification::assertSentTo($mentioned, function (MentionedInCommentNotification $notification) use ($owner) {
+        $data = $notification->toDatabase($notification);
+
+        return $data['actor_id'] === $owner->id
+            && str_starts_with($data['message'], $owner->name.' mentioned you in task ');
+    });
+});
+
+test('an owner mentioning themselves while editing someone else\'s comment is not notified', function () {
+    Notification::fake();
+    $owner = createOwner();
+    // Assigned, so the owner is among the task's viewable users and the
+    // mention would otherwise be kept.
+    $this->task->update(['assignee_id' => $owner->id]);
+
+    $created = $this->actingAs($this->management)->postJson("/tasks/{$this->task->id}/comments", [
+        'body' => 'Draft from management',
+    ])->json('comment');
+
+    $this->actingAs($owner)->putJson("/comments/{$created['id']}", [
+        'body' => 'Draft from management @'.$owner->name,
+        'mentioned_user_ids' => [$owner->id],
+    ])->assertOk();
+
+    Notification::assertNotSentTo($owner, MentionedInCommentNotification::class);
 });

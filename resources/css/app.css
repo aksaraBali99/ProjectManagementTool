@@ -704,8 +704,8 @@
    attribute — a resized image (task #4 resize) carries its own saved
    width/height as real HTML attributes, and CSS width/height: auto always
    wins over those attributes, which silently discarded every resize in
-   every read-only render (this exact class, just not the live editor,
-   which sets an inline style that already beats the stylesheet) — the
+   every read-only render (this exact class; the live editor sizes its
+   image with inline styles instead, see SOL-0033 below for max-height) — the
    documented "resize lost on reload" failure mode, just via CSS specificity
    rather than a parsing/persistence bug. cursor:pointer (not the earlier
    zoom-in magnifying glass — dropped per user feedback: it read as an odd,
@@ -724,9 +724,30 @@
     cursor: pointer;
 }
 
-.rich-text img:not([width]) {
+/* SOL-0033: the default size above is for an UNRESIZED image only. In the
+   live editor the <img> never carries width/height attributes (the node
+   view in resources/js/resizable-image.js sizes it with inline styles), so
+   :not([width]) alone matched every editor image, and the inline height
+   never beat max-height: a resized image couldn't get taller than 320px
+   and was saved stretched. The node view marks a sized image
+   data-resized, which lifts the cap; its height follows its width
+   (height: auto inline), so max-width: 100% at the column's edge keeps
+   the shape too. */
+.rich-text img:not([width]):not([data-resized]) {
     max-height: 320px;
     width: auto;
+    height: auto;
+}
+
+.rich-text img[data-resized] {
+    max-height: none;
+}
+
+/* SOL-0033: a saved resized image (read-only views) wider than its column
+   is shrunk by max-width: 100%; height: auto keeps its shape, with the
+   browser taking the aspect ratio from its width/height attributes,
+   instead of keeping the saved height and squashing it. */
+.rich-text img[width] {
     height: auto;
 }
 
@@ -793,10 +814,14 @@
     aspect-ratio: 16 / 9;
 }
 
+/* max-height: none — .rich-text video's 480px cap (the bare fallback above)
+   would otherwise stop the inner <video> short of a thumb resized taller,
+   leaving a black band under the frame (SOL-0033). */
 .video-thumb video {
     display: block;
     width: 100%;
     height: 100%;
+    max-height: none;
     margin: 0;
     object-fit: cover;
     pointer-events: none;
@@ -935,16 +960,46 @@
     justify-content: center;
     padding: 32px;
     background: rgb(17 24 39 / 0.75);
-    cursor: zoom-out;
+    /* A backdrop click closes the viewer; zoom lives on the image itself
+       (SOL-0034), so the backdrop shows a plain cursor. */
+    cursor: default;
 }
 
+/* Fit (the cap below) is 100%; zoom and pan are a transform set by
+   lightbox.js (SOL-0034). touch-action: none hands touch pinch and drag
+   to the viewer instead of the page. */
 .lightbox-image {
     display: block;
     max-width: 90vw;
     max-height: 90vh;
     border-radius: var(--radius-lg);
     box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
-    cursor: default;
+    cursor: zoom-in;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.lightbox-image.is-zoomed {
+    cursor: grab;
+}
+
+.lightbox-image.is-zoomed.is-panning {
+    cursor: grabbing;
+}
+
+/* The image viewer tracks drags and pinches on the whole overlay, so a
+   pinch that starts on the backdrop zooms the image, not the page. */
+.lightbox-overlay-image {
+    touch-action: none;
+}
+
+/* Buttons, keys and double-click animate; wheel, pinch and drag follow
+   the input directly. No animation with reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+    .lightbox-image.is-animating {
+        transition: transform 150ms ease-out;
+    }
 }
 
 /* Expanded video playback (task #4, video resize + lightbox) — same cap as
@@ -970,14 +1025,71 @@
     width: 36px;
     height: 36px;
     border-radius: var(--radius-md);
-    background: rgb(255 255 255 / 0.12);
+    /* Dark, not white-tinted: a zoomed image fills the screen behind the
+       close button and the zoom toolbar, and a light image would hide a
+       translucent white one (SOL-0034). */
+    background: rgb(17 24 39 / 0.72);
     color: #fff;
     cursor: pointer;
     transition: background-color 120ms ease;
 }
 
 .lightbox-close:hover {
-    background: rgb(255 255 255 / 0.22);
+    background: rgb(17 24 39 / 0.9);
+}
+
+/* Zoom toolbar (SOL-0034), just left of the close button, same look. */
+.lightbox-toolbar {
+    position: fixed;
+    top: 20px;
+    right: 64px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: var(--radius-md);
+    background: rgb(17 24 39 / 0.72);
+    color: #fff;
+}
+
+.lightbox-tool {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-md);
+    color: #fff;
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+
+.lightbox-tool:hover:not(:disabled) {
+    background: rgb(255 255 255 / 0.16);
+}
+
+.lightbox-tool:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.lightbox-tool-text {
+    width: auto;
+    padding: 0 10px;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.lightbox-tool:focus-visible,
+.lightbox-close:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: -2px;
+}
+
+.lightbox-zoom-level {
+    min-width: 48px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
 }
 
 /* :emoji: suggestions reuse the @mention dropdown (.rte-mentions /
@@ -1164,6 +1276,18 @@
 
 [data-resize-container] {
     position: relative;
+}
+
+/* SOL-0033: ResizableNodeView makes the container a flex box, so the
+   wrapper is a flex item sized by its content and wouldn't shrink below
+   it. An <img>'s max-width: 100% still let it stop at the column (a
+   replaced element's percentage max-width doesn't hold its box open), but
+   a resized .video-thumb (a plain div) grew past the editor column and
+   was saved that wide. min-width: 0 lets the wrapper shrink to the column,
+   so both stop there, in shape (their height follows the width). */
+[data-resize-container] > [data-resize-wrapper] {
+    min-width: 0;
+    max-width: 100%;
 }
 
 .ProseMirror-selectednode[data-resize-container] [data-resize-wrapper] {

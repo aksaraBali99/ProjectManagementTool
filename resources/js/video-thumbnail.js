@@ -14,6 +14,8 @@
 // re-running this over content that hasn't changed (the 5-10s comment poll
 // re-invokes it on every row, changed or not) is a no-op past the first
 // pass, the same guard code-highlight.js uses for [data-highlighted].
+import { pixelSize } from './media-size.js';
+
 export function enhanceEmbeddedVideos(scope) {
     const target = scope || document;
 
@@ -24,15 +26,23 @@ export function enhanceEmbeddedVideos(scope) {
         video.preload = 'metadata';
         video.tabIndex = -1;
 
-        const width = video.getAttribute('width');
-        const height = video.getAttribute('height');
+        const width = pixelSize(video.getAttribute('width'));
+        const height = pixelSize(video.getAttribute('height'));
 
         const thumb = document.createElement('div');
         thumb.className = 'video-thumb';
+        // SOL-0033: width + aspect-ratio, not a fixed px height, so a
+        // video wider than a narrow column (comments, subtasks, the Kanban
+        // preview) shrinks in shape under .video-thumb's max-width: 100%.
+        // The same sizing as resizable-video.js's editor thumbnail.
         if (width && height) {
             thumb.setAttribute('data-has-size', '');
             thumb.style.width = width + 'px';
-            thumb.style.height = height + 'px';
+            thumb.style.aspectRatio = width + ' / ' + height;
+        } else if (width) {
+            // A width with no height keeps that width, in the default
+            // 16:9 shape — the same as the editor.
+            thumb.style.width = width + 'px';
         }
 
         const playIcon = document.createElement('div');

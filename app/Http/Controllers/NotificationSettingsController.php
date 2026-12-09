@@ -4,12 +4,15 @@ namespace App\Http\Controllers;
 
 use App\Enums\NotificationChannel;
 use App\Enums\NotificationEventType;
+use App\Enums\NotificationScope;
 use App\Models\NotificationSetting;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class NotificationSettingsController extends Controller
@@ -31,6 +34,9 @@ class NotificationSettingsController extends Controller
             'eventTypes' => NotificationEventType::cases(),
             'channels' => NotificationChannel::cases(),
             'mine' => $mine,
+            // SOL-0030: who is offered "All tasks I can see" for a personal rule.
+            'canChooseScope' => $user->isManagementOrAboveAnywhere(),
+            'scopes' => NotificationScope::cases(),
             'canManageOthers' => $canManageOthers,
             'rules' => $rules,
             'users' => $canManageOthers ? User::orderBy('name')->get(['id', 'name']) : collect(),
@@ -49,23 +55,38 @@ class NotificationSettingsController extends Controller
         $user = auth()->user();
         $enabled = $request->input('preferences', []);
 
+        $request->validate([
+            'scope' => ['nullable', 'array'],
+            'scope.*' => [Rule::in(NotificationScope::values())],
+        ]);
+
+        // SOL-0030: only super admins, owners and management may widen a
+        // personal rule to "All tasks I can see"; anyone else is saved as
+        // "My tasks", whatever they sent.
+        $canChooseScope = $user->isManagementOrAboveAnywhere();
+
         foreach (NotificationEventType::cases() as $eventType) {
+            $existingRows = NotificationSetting::where('owner_id', $user->id)
+                ->where('event_type', $eventType->value)
+                ->whereNull('recipients')
+                ->get()
+                ->keyBy(fn (NotificationSetting $setting) => $setting->channel->value);
+
+            $scope = $this->scopeToSave($request, $eventType, $canChooseScope, $existingRows);
+
             foreach (NotificationChannel::cases() as $channel) {
                 $isActive = ! empty($enabled[$eventType->value][$channel->value]);
 
-                $setting = NotificationSetting::where('owner_id', $user->id)
-                    ->where('event_type', $eventType->value)
-                    ->where('channel', $channel->value)
-                    ->whereNull('recipients')
-                    ->first();
+                $setting = $existingRows->get($channel->value);
 
                 if ($setting) {
-                    $setting->update(['is_active' => $isActive]);
+                    $setting->update(['is_active' => $isActive, 'scope' => $scope]);
                 } else {
                     NotificationSetting::create([
                         'owner_id' => $user->id,
                         'event_type' => $eventType->value,
                         'channel' => $channel->value,
+                        'scope' => $scope,
                         'recipients' => null,
                         'is_active' => $isActive,
                     ]);
@@ -74,6 +95,33 @@ class NotificationSettingsController extends Controller
         }
 
         return redirect()->route('notification-settings.index')->with('status', 'Your notification preferences were saved.');
+    }
+
+    /**
+     * SOL-0030: the scope to store for one event's personal rows. "Task
+     * assigned to me" and anyone who isn't super admin, owner or
+     * management somewhere: always "My tasks". Otherwise what was sent;
+     * when nothing was sent for the event, the scope it already has, so a
+     * save without the Scope field doesn't quietly reset "All tasks I can
+     * see".
+     *
+     * @param  Collection<string, NotificationSetting>  $existingRows
+     */
+    private function scopeToSave(Request $request, NotificationEventType $eventType, bool $canChooseScope, Collection $existingRows): NotificationScope
+    {
+        if (! $canChooseScope || $eventType === NotificationEventType::TaskAssigned) {
+            return NotificationScope::Mine;
+        }
+
+        $sent = NotificationScope::tryFrom((string) $request->input("scope.{$eventType->value}"));
+
+        if ($sent) {
+            return $sent;
+        }
+
+        return $existingRows->contains(fn (NotificationSetting $row) => $row->scope === NotificationScope::All)
+            ? NotificationScope::All
+            : NotificationScope::Mine;
     }
 
     /**

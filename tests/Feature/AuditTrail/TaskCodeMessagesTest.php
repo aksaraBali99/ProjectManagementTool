@@ -100,10 +100,25 @@ test('the "comment added" email and in-app notification name the task', function
     Comment::create(['task_id' => $this->task->id, 'user_id' => $this->owner->id, 'body' => '<p>Looks good to me</p>']);
     $entry = latestEntry('comment.created');
 
-    expect((new AuditEventMailNotification($entry, 'Comment added'))->toMail($this->staff)->subject)
-        ->toBe('Comment added: BGS-0001 Fix invoice PDF layout › Looks good to me')
+    $mail = (new AuditEventMailNotification($entry, 'Comment added'))->toMail($this->staff);
+
+    // SOL-0030: the email names the task alone; the comment's text is in
+    // its preview line, once.
+    expect($mail->subject)->toBe('Comment added by '.$this->owner->name.': BGS-0001 Fix invoice PDF layout')
+        ->and(substr_count($mail->subject."\n".implode("\n", $mail->introLines), 'Looks good to me'))->toBe(1)
+        ->and(last($mail->introLines))->toBe('Looks good to me')
+        // The in-app entity_label keeps the comment's snippet.
         ->and((new AuditEventDatabaseNotification($entry, 'Comment added'))->toDatabase($this->staff)['entity_label'])
         ->toBe('BGS-0001 Fix invoice PDF layout › Looks good to me');
+});
+
+test('a comment with no text shows "(no text)", and an edited comment falls back to the change list', function () {
+    $comment = Comment::create(['task_id' => $this->task->id, 'user_id' => $this->owner->id, 'body' => '<p><img src="/storage/photo.png"></p>']);
+    expect(latestEntry('comment.created')->notificationSummary())->toBe('(no text)');
+
+    $comment->update(['body' => '<p>Now with words</p>']);
+    $edited = latestEntry('comment.updated');
+    expect($edited->notificationSummary())->toBe($edited->describeChanges());
 });
 
 test('an imported change, tagged source=import, reads as old to new instead of crashing the Audit Trail', function () {
@@ -149,7 +164,7 @@ test('the email names the task by code and title, exactly once in the subject an
 
     $mail = (new AuditEventMailNotification($entry, 'Task status changed'))->toMail($this->staff);
 
-    expect($mail->subject)->toBe('Task status changed: BGS-0001 Fix invoice PDF layout')
+    expect($mail->subject)->toBe('Task status changed by '.$this->owner->name.': BGS-0001 Fix invoice PDF layout')
         ->and(substr_count(implode("\n", $mail->introLines), 'BGS-0001 Fix invoice PDF layout'))->toBe(1)
         ->and(substr_count(implode("\n", $mail->introLines), 'BGS-0001'))->toBe(1);
 });
@@ -159,19 +174,48 @@ test('the in-app notification carries the code in its label and message', functi
     $data = (new AuditEventDatabaseNotification(latestEntry('task.status_changed'), 'Task status changed'))->toDatabase($this->staff);
 
     expect($data['entity_label'])->toBe('BGS-0001 Fix invoice PDF layout')
-        ->and($data['message'])->toStartWith('Task status changed: BGS-0001 Fix invoice PDF layout — ')
+        ->and($data['message'])->toStartWith('Task status changed by '.$this->owner->name.': BGS-0001 Fix invoice PDF layout — ')
         ->and(substr_count($data['message'], 'BGS-0001'))->toBe(1);
 });
 
-test('the @mention notification names the task by code, the title in quotes', function () {
-    $data = (new MentionedInCommentNotification($this->task->fresh()))->toDatabase($this->staff);
+test('the @mention notification names the task by code, the title in quotes, then the comment\'s preview', function () {
+    $data = (new MentionedInCommentNotification($this->task->fresh(), $this->owner, 'Please check the totals'))->toDatabase($this->staff);
 
-    expect($data['message'])->toBe('You are mentioned in task BGS-0001 "Fix invoice PDF layout".');
+    expect($data['message'])->toBe($this->owner->name.' mentioned you in task BGS-0001 "Fix invoice PDF layout": Please check the totals');
 
     // Without a code (SQLite keeps the column nullable): the title alone.
     DB::table('tasks')->where('id', $this->task->id)->update(['task_number' => null]);
-    expect((new MentionedInCommentNotification($this->task->fresh()))->toDatabase($this->staff)['message'])
-        ->toBe('You are mentioned in task "Fix invoice PDF layout".');
+    expect((new MentionedInCommentNotification($this->task->fresh(), $this->owner, 'Please check the totals'))->toDatabase($this->staff)['message'])
+        ->toBe($this->owner->name.' mentioned you in task "Fix invoice PDF layout": Please check the totals');
+});
+
+test('a notification with no user behind the change names "Someone"', function () {
+    $this->task->update(['status' => 'in_progress']);
+    $entry = latestEntry('task.status_changed')->setRelation('user', null);
+
+    $data = (new AuditEventDatabaseNotification($entry, 'Task status changed'))->toDatabase($this->staff);
+    $mail = (new AuditEventMailNotification($entry, 'Task status changed'))->toMail($this->staff);
+    $mention = (new MentionedInCommentNotification($this->task->fresh(), null, 'A comment'))->toDatabase($this->staff);
+
+    expect($data['actor_id'])->toBeNull()
+        ->and($data['message'])->toStartWith('Task status changed by Someone: ')
+        ->and($mail->subject)->toStartWith('Task status changed by Someone: ')
+        ->and($mention['message'])->toStartWith('Someone mentioned you in task ');
+});
+
+test('both channels keep the name from when the change was made, even if the person is renamed before the email is sent', function () {
+    $this->task->update(['status' => 'in_progress']);
+    $entry = latestEntry('task.status_changed');
+    $oldName = $this->owner->name;
+
+    // Both are built when the event happens; the queued email is sent later.
+    $database = new AuditEventDatabaseNotification($entry, 'Task status changed');
+    $mail = new AuditEventMailNotification($entry, 'Task status changed');
+    $this->owner->update(['name' => 'Renamed Owner']);
+    $entry->load('user');
+
+    expect($database->toDatabase($this->staff)['actor_name'])->toBe($oldName)
+        ->and($mail->toMail($this->staff)->subject)->toStartWith('Task status changed by '.$oldName.': ');
 });
 
 // --- The Audit Trail page ---------------------------------------------------

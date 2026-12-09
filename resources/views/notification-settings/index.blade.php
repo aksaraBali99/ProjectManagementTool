@@ -14,6 +14,14 @@
 
     <h2 class="mt-6 text-[12px] font-semibold uppercase tracking-[0.05em] text-gray-500">My Notification Preferences</h2>
     <p class="mt-1 text-[11px] text-gray-500">Choose which events notify you personally, and how. This is your own preference — no special permission needed.</p>
+    {{-- SOL-0030: personal status, priority and comment rules reach "my tasks", or "all tasks I can see" for management and above (NotificationSettingsResolver). --}}
+    <p class="mt-1 text-[11px] text-gray-500">
+        Status, priority and comment events notify you about tasks you are assigned to, have a subtask on, or have commented on or been mentioned in.
+        @if ($canChooseScope)
+            Choose "All tasks I can see" to hear about every task in the companies you manage.
+        @endif
+        On other tasks, team rules set by an admin still apply.
+    </p>
 
     <form method="POST" action="{{ route('notification-settings.update-mine') }}" class="mt-3">
         @csrf
@@ -27,6 +35,9 @@
                         @foreach ($channels as $channel)
                             <th class="px-3 py-2 text-center text-[10px] font-medium uppercase tracking-[0.06em] text-gray-500">{{ $channel->label() }}</th>
                         @endforeach
+                        @if ($canChooseScope)
+                            <th class="px-3 py-2 text-left text-[10px] font-medium uppercase tracking-[0.06em] text-gray-500">Scope</th>
+                        @endif
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100 bg-white">
@@ -42,6 +53,25 @@
                                         class="rounded border-gray-300 text-brand-600 focus:ring-brand-600">
                                 </td>
                             @endforeach
+                            @if ($canChooseScope)
+                                <td class="px-3 py-2.5">
+                                    {{-- "Task assigned to me" is always just you, so it has no scope. --}}
+                                    @if ($eventType !== \App\Enums\NotificationEventType::TaskAssigned)
+                                        @php
+                                            $currentScope = $mine->filter(fn ($row) => $row->event_type === $eventType)
+                                                ->contains(fn ($row) => $row->scope === \App\Enums\NotificationScope::All)
+                                                ? \App\Enums\NotificationScope::All
+                                                : \App\Enums\NotificationScope::Mine;
+                                        @endphp
+                                        <select name="scope[{{ $eventType->value }}]" aria-label="{{ $eventType->label() }} scope"
+                                            class="rounded-md border-gray-300 py-1 text-[12px] focus:border-brand-600 focus:ring-brand-600">
+                                            @foreach ($scopes as $scope)
+                                                <option value="{{ $scope->value }}" @selected($scope === $currentScope)>{{ $scope->label() }}</option>
+                                            @endforeach
+                                        </select>
+                                    @endif
+                                </td>
+                            @endif
                         </tr>
                     @endforeach
                 </tbody>

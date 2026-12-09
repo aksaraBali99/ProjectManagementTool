@@ -17,6 +17,8 @@ use App\Models\Task;
 use App\Models\User;
 use App\Rules\ValidPhoneNumber;
 use App\Support\CompanyRoleRules;
+use App\Support\DateRange;
+use App\Support\TaskDueDateExtension;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -38,6 +40,9 @@ use Illuminate\Validation\Rules\Password;
  */
 class ImportValidator
 {
+    /** SOL-0026: a Subtasks/Task Documents/Task Comments row its task already has. */
+    public const ALREADY_ON_TASK = 'Already on this task: will be skipped.';
+
     /** Config-driven (config/import.php) rather than a fixed constant, so the limit can be tuned per environment without a code deploy. */
     public static function maxTotalRows(): int
     {
@@ -76,6 +81,7 @@ class ImportValidator
             $this->insertRows($batch, 'Projects', $this->validateProjects($sheets['Projects'], $context), $context);
             $this->insertRows($batch, 'Tasks', $this->validateTasks($sheets['Tasks'], $context), $context);
             $this->insertRows($batch, 'Subtasks', $this->validateSubtasks($sheets['Subtasks'], $context), $context);
+            $this->markExtendedTasksAsUpdates($batch, $context);
             $this->insertRows($batch, 'Task Documents', $this->validateTaskDocuments($sheets['Task Documents'], $context), $context);
             $this->insertRows($batch, 'Task Comments', $this->validateTaskComments($sheets['Task Comments'], $context), $context);
         });
@@ -685,6 +691,9 @@ class ImportValidator
     {
         $result = [];
         $existingTasksByProject = $this->prefetchExistingTasksByProject($rows, $context);
+        // SOL-0026: each project's tasks by title key, built once, so every
+        // row's match is one lookup rather than a scan of the project.
+        $existingTaskIndex = array_map(fn (Collection $tasks) => ExistingTaskChildren::indexTasksByTitle($tasks), $existingTasksByProject);
 
         foreach ($rows as $row) {
             $cells = $row['cells'];
@@ -720,6 +729,21 @@ class ImportValidator
 
                 continue;
             }
+
+            // SOL-0026: two rows with the same Project and Title would be
+            // one task at commit (matched by title), the second overwriting
+            // the first and taking its subtasks, documents and comments.
+            // Ignoring case and surrounding spaces, as the commit does. The
+            // first row stays; every later one is an error, and its own
+            // Subtasks/Documents/Comments rows show as blocked.
+            $titleKey = $context->projectKey($companyName, $projectName).'|'.$context->normalize($title);
+            if ($first = $context->taskTitleKeysSeen[$titleKey] ?? null) {
+                $result[] = $this->errorRow('Tasks', $row, "Duplicate: Row {$first['rowNumber']} (Task Ref {$first['taskRef']}) already has this Project and Title in this file. Give each task a unique title, or merge the rows.");
+                $this->recordTaskRef($context, $taskRefNumber, $title, $companyName, $projectName, blocked: true);
+
+                continue;
+            }
+            $context->taskTitleKeysSeen[$titleKey] = ['taskRef' => $taskRefNumber, 'rowNumber' => $row['row_number']];
 
             $companyKey = $context->companyKey($companyName);
             $companyState = $this->companyState($companyName, $context);
@@ -792,6 +816,36 @@ class ImportValidator
                 continue;
             }
 
+            // SOL-0022: same rule as the task form, including its exception:
+            // a row repeating an existing task's own stored dates isn't
+            // checked, so a task started late (start after due, see
+            // TaskObserver::saving()) can still be re-imported, e.g. to
+            // change its assignee.
+            $taskStartDate = ImportFieldResolver::parseDate($cells['start_date'] ?? null);
+            $taskDueDate = ImportFieldResolver::parseDate($cells['due_date'] ?? null);
+            $matchingTask = $existingTaskIndex[$context->projectKey($companyName, $projectName)][ExistingTaskChildren::titleKey($title)] ?? null;
+            $storedDates = $matchingTask
+                && DateRange::normalize($matchingTask->start_date) === $taskStartDate
+                && DateRange::normalize($matchingTask->due_date) === $taskDueDate;
+            if (! $storedDates && DateRange::dueBeforeStart($taskStartDate, $taskDueDate)) {
+                $result[] = $this->errorRow('Tasks', $row, DateRange::DUE_BEFORE_START);
+                $this->recordTaskRef($context, $taskRefNumber, $title, $companyName, $projectName, blocked: true);
+
+                continue;
+            }
+
+            // The start date this task will actually have, which a subtask
+            // with a blank start copies. A blank start on a task moving
+            // into In Progress becomes today when it's saved
+            // (TaskObserver::saving()); an existing task already In
+            // Progress isn't moving into it, so it stays blank.
+            $subtaskStartDefault = $taskStartDate;
+            $movesIntoInProgress = ImportFieldResolver::resolveEnumValue(TaskStatus::cases(), $cells['status']) === TaskStatus::InProgress->value
+                && $matchingTask?->status !== TaskStatus::InProgress;
+            if ($subtaskStartDefault === null && $movesIntoInProgress) {
+                $subtaskStartDefault = now()->toDateString();
+            }
+
             $assigneeUsername = $cells['assignee_username'];
             if (! empty($assigneeUsername)) {
                 $userInfo = $this->resolveUsername($assigneeUsername, $context);
@@ -815,19 +869,41 @@ class ImportValidator
             $existingTitles = $existingTasks->pluck('title')->all();
 
             $duplicateWarning = null;
+            $extensionWarning = null;
+            $existingTask = null;
             $action = 'insert';
 
-            if (in_array($title, $existingTitles, true)) {
-                $existingTask = $existingTasks->firstWhere('title', $title);
+            // SOL-0026: matched ignoring case and surrounding spaces, the
+            // same as the commit (ImportCommitService::commitTasks()), so the
+            // review page and the commit agree on which task a row updates.
+            if ($existingTask = $matchingTask) {
                 $action = $this->taskUnchanged($existingTask, $departmentName, $assigneeUsername, $cells) ? 'no_change' : 'update';
+
+                // SOL-0022: a task is never due before its own subtasks.
+                // Nobody is there to confirm moving the date during an
+                // import, so the commit extends it (ImportCommitService)
+                // and the review page says so before Import is clicked.
+                $latestSubtaskDue = $taskDueDate !== null ? TaskDueDateExtension::latestSubtaskDue($existingTask) : null;
+                if ($latestSubtaskDue !== null && $latestSubtaskDue > $taskDueDate) {
+                    $extensionWarning = 'Existing subtasks are due after this date: the task\'s due date will move to '.DateRange::format($latestSubtaskDue).' to fit them.';
+                    // The commit changes this task, whatever the row says.
+                    $action = 'update';
+                }
             } else {
                 $duplicateWarning = $this->duplicateDetector->findSimilarTaskTitle($title, $existingTitles);
             }
 
-            $this->recordTaskRef($context, $taskRefNumber, $title, $companyName, $projectName, blocked: false);
+            $this->recordTaskRef($context, $taskRefNumber, $title, $companyName, $projectName, blocked: false,
+                startDate: $subtaskStartDefault, dueDate: $taskDueDate, existingTaskId: $existingTask?->id, rowNumber: $row['row_number']);
 
-            $status = $duplicateWarning ? 'warning' : 'valid';
-            $result[] = $this->row('Tasks', $row, $action, $status, $duplicateWarning);
+            $warning = collect([$duplicateWarning, $extensionWarning])->filter()->implode(' ') ?: null;
+            $status = $warning ? 'warning' : 'valid';
+            // SOL-0026: which existing task (by code) a plain update row
+            // changes, said without making the row a warning. A row that
+            // already has a warning keeps just that.
+            $message = $warning
+                ?? ($action === 'update' && $existingTask->code !== null ? "Updates task {$existingTask->code}." : null);
+            $result[] = $this->row('Tasks', $row, $action, $status, $message);
         }
 
         return $result;
@@ -842,6 +918,15 @@ class ImportValidator
     private function validateSubtasks(array $rows, ImportValidationContext $context): array
     {
         $result = [];
+        /** @var array<int, int> result index => Task Ref, for rows due after their task */
+        $dueAfterTask = [];
+        /** @var array<int, string> Task Ref => latest subtask due date in this file */
+        $latestDueByTaskRef = [];
+        /** @var array<int, array<string, int>> SOL-0026: Task Ref => title key => first row number */
+        $titlesSeen = [];
+        // SOL-0026: the subtasks the tasks being updated already have, one
+        // query for all of them.
+        $existing = ExistingTaskChildren::subtasks($this->existingTaskIds($context));
 
         foreach ($rows as $row) {
             $cells = $row['cells'];
@@ -877,6 +962,47 @@ class ImportValidator
                 continue;
             }
 
+            // SOL-0022: checked on the dates the subtask will actually get.
+            // A blank date is copied from its task when it's saved
+            // (ImportCommitService::commitSubtasks()); for a blank start that
+            // can be today, see validateTasks().
+            $subtaskTaskRef = (int) $cells['task_ref'];
+            $taskInfo = $context->taskRefs[$subtaskTaskRef];
+
+            // SOL-0026: the same subtask twice under one task in this file.
+            $titleKey = ExistingTaskChildren::titleKey($cells['title']);
+            if ($firstRow = $titlesSeen[$subtaskTaskRef][$titleKey] ?? null) {
+                $result[] = $this->errorRow('Subtasks', $row, "Duplicate: Row {$firstRow} already has this Subtask Title under Task Ref {$subtaskTaskRef} in this file. Give each subtask a unique title, or merge the rows.");
+
+                continue;
+            }
+            $titlesSeen[$subtaskTaskRef][$titleKey] = $row['row_number'];
+
+            // SOL-0026: a subtask the task already has (a re-import) is
+            // skipped, not added again. Checked before its dates and
+            // assignee, which aren't applied to it, so they can't fail it,
+            // and it can't move the task's due date.
+            if (isset($existing[$taskInfo['existingTaskId']][$titleKey])) {
+                $result[] = $this->row('Subtasks', $row, 'no_change', 'valid', self::ALREADY_ON_TASK);
+
+                continue;
+            }
+
+            $ownStart = ImportFieldResolver::parseDate($cells['start_date'] ?? null);
+            $ownDue = ImportFieldResolver::parseDate($cells['due_date'] ?? null);
+            $subtaskStart = $ownStart ?? $taskInfo['startDate'];
+            $subtaskDue = $ownDue ?? $taskInfo['dueDate'];
+            // Exactly the task's own dates (e.g. both left blank under a
+            // task started late) aren't checked, the same exception as the
+            // Add row in the app (SubtaskController::store()).
+            $tasksOwnDates = $subtaskStart === $taskInfo['startDate'] && $subtaskDue === $taskInfo['dueDate'];
+            if (! $tasksOwnDates && DateRange::dueBeforeStart($subtaskStart, $subtaskDue)) {
+                $copied = $ownStart === null || $ownDue === null ? " A blank date is copied from its task (Ref {$subtaskTaskRef})." : '';
+                $result[] = $this->errorRow('Subtasks', $row, DateRange::DUE_BEFORE_START.$copied);
+
+                continue;
+            }
+
             $assigneeUsername = $cells['assignee_username'] ?? null;
             if (! empty($assigneeUsername)) {
                 $userInfo = $this->resolveUsername($assigneeUsername, $context);
@@ -902,7 +1028,34 @@ class ImportValidator
                 }
             }
 
+            if ($taskInfo['dueDate'] !== null && $subtaskDue !== null && $subtaskDue > $taskInfo['dueDate']) {
+                $context->extendedTaskRefs[$subtaskTaskRef] = true;
+                $dueAfterTask[count($result)] = $subtaskTaskRef;
+                $latestDueByTaskRef[$subtaskTaskRef] = DateRange::latest([$latestDueByTaskRef[$subtaskTaskRef] ?? null, $subtaskDue]);
+            }
+
             $result[] = $this->row('Subtasks', $row, 'insert', 'valid');
+        }
+
+        // SOL-0022: a subtask due after its task moves the task's due date
+        // out on import (nobody can confirm it), to the latest subtask's,
+        // counting subtasks the task already has. Said on each such row,
+        // once the latest date for that task is known.
+        $newDueByTaskRef = [];
+        foreach ($dueAfterTask as $index => $taskRefNumber) {
+            $taskInfo = $context->taskRefs[$taskRefNumber];
+            // Once per task, not per row: the subtasks it already has.
+            $newDueByTaskRef[$taskRefNumber] ??= DateRange::latest([
+                $latestDueByTaskRef[$taskRefNumber],
+                $taskInfo['existingTaskId']
+                    ? TaskDueDateExtension::latestSubtaskDue(Task::withoutGlobalScopes()->find($taskInfo['existingTaskId']))
+                    : null,
+            ]);
+            $newDue = $newDueByTaskRef[$taskRefNumber];
+
+            $result[$index]['validation_status'] = 'warning';
+            $result[$index]['validation_message'] = 'This subtask is due after its task: the task\'s due date will move from '
+                .DateRange::format($taskInfo['dueDate']).' to '.DateRange::format($newDue).'.';
         }
 
         return $result;
@@ -915,6 +1068,9 @@ class ImportValidator
     private function validateTaskDocuments(array $rows, ImportValidationContext $context): array
     {
         $result = [];
+        /** @var array<int, array<string, int>> SOL-0026: Task Ref => link => first row number */
+        $linksSeen = [];
+        $existing = ExistingTaskChildren::documents($this->existingTaskIds($context));
 
         foreach ($rows as $row) {
             $cells = $row['cells'];
@@ -944,6 +1100,23 @@ class ImportValidator
                 continue;
             }
 
+            // SOL-0026: the same link twice under one task in this file, or
+            // a link the task already has (a re-import: skipped).
+            $taskRefNumber = (int) $cells['task_ref'];
+            $linkKey = ExistingTaskChildren::linkKey($cells['link']);
+            if ($firstRow = $linksSeen[$taskRefNumber][$linkKey] ?? null) {
+                $result[] = $this->errorRow('Task Documents', $row, "Duplicate: Row {$firstRow} already has this Document Link under Task Ref {$taskRefNumber} in this file. Give each document a unique link, or merge the rows.");
+
+                continue;
+            }
+            $linksSeen[$taskRefNumber][$linkKey] = $row['row_number'];
+
+            if (isset($existing[$context->taskRefs[$taskRefNumber]['existingTaskId']][$linkKey])) {
+                $result[] = $this->row('Task Documents', $row, 'no_change', 'valid', self::ALREADY_ON_TASK);
+
+                continue;
+            }
+
             $result[] = $this->row('Task Documents', $row, 'insert', 'valid');
         }
 
@@ -957,6 +1130,13 @@ class ImportValidator
     private function validateTaskComments(array $rows, ImportValidationContext $context): array
     {
         $result = [];
+        // SOL-0026: only the comments whose body this file repeats, on the
+        // tasks being updated. No rule against the same comment twice in
+        // one file: that can be intended.
+        $existing = ExistingTaskChildren::comments(
+            $this->existingTaskIds($context),
+            collect($rows)->pluck('cells.body')->filter()->values()->all(),
+        );
 
         foreach ($rows as $row) {
             $cells = $row['cells'];
@@ -979,6 +1159,12 @@ class ImportValidator
             $taskRefError = $this->checkTaskRef($cells['task_ref'] ?? null, $context, 'Task Comments', $row);
             if ($taskRefError !== null) {
                 $result[] = $taskRefError;
+
+                continue;
+            }
+
+            if (isset($existing[$context->taskRefs[(int) $cells['task_ref']]['existingTaskId']][ExistingTaskChildren::bodyKey($cells['body'])])) {
+                $result[] = $this->row('Task Comments', $row, 'no_change', 'valid', self::ALREADY_ON_TASK);
 
                 continue;
             }
@@ -1017,6 +1203,25 @@ class ImportValidator
         }
 
         return null;
+    }
+
+    /**
+     * SOL-0022: a Tasks row saved as 'no_change' whose task a subtask in
+     * this file will move out (ImportCommitService::extendTaskDueDates())
+     * is a change after all, so the review page says 'update'. The Tasks
+     * rows are already saved when the Subtasks sheet is checked, hence
+     * after the fact.
+     */
+    private function markExtendedTasksAsUpdates(ImportBatch $batch, ImportValidationContext $context): void
+    {
+        $rowNumbers = collect(array_keys($context->extendedTaskRefs))
+            ->map(fn (int $taskRef) => $context->taskRefs[$taskRef]['rowNumber'] ?? null)
+            ->filter()->values()->all();
+
+        if ($rowNumbers !== []) {
+            $batch->importRows()->where('sheet_name', 'Tasks')->whereIn('row_number', $rowNumbers)
+                ->where('resolved_action', 'no_change')->update(['resolved_action' => 'update']);
+        }
     }
 
     // -- shared helpers --------------------------------------------------
@@ -1112,13 +1317,21 @@ class ImportValidator
      * this Task Ref via checkTaskRef() regardless of how this row turned
      * out.
      */
-    private function recordTaskRef(ImportValidationContext $context, int $taskRefNumber, ?string $title, ?string $companyName, ?string $projectName, bool $blocked): void
+    private function recordTaskRef(ImportValidationContext $context, int $taskRefNumber, ?string $title, ?string $companyName, ?string $projectName, bool $blocked,
+        ?string $startDate = null, ?string $dueDate = null, ?int $existingTaskId = null, ?int $rowNumber = null): void
     {
         $context->taskRefs[$taskRefNumber] = [
             'title' => (string) $title,
             'companyName' => (string) $companyName,
             'projectName' => (string) $projectName,
             'blocked' => $blocked,
+            // SOL-0022: the dates ('Y-m-d' or null) a subtask with a blank
+            // date copies from this task (the start can be today, see
+            // validateTasks()), and the task it updates, if any.
+            'startDate' => $startDate,
+            'dueDate' => $dueDate,
+            'existingTaskId' => $existingTaskId,
+            'rowNumber' => $rowNumber,
         ];
     }
 
@@ -1147,11 +1360,29 @@ class ImportValidator
                 ->whereHas('project', fn ($query) => $query->where('name', $pair['project'])
                     ->whereHas('organization', fn ($orgQuery) => $orgQuery->where('name', $pair['company']))
                 )
-                ->with(['department:id,name', 'assignee:id,username'])
+                ->with(['department:id,name', 'assignee:id,username', 'organization:id,code'])
                 ->get();
         }
 
         return $tasksByProject;
+    }
+
+    /**
+     * SOL-0026: the ids of the existing tasks this file updates (Tasks rows
+     * that matched one and weren't blocked): the only tasks whose subtasks,
+     * documents and comments a child row can already be on.
+     *
+     * @return list<int>
+     */
+    private function existingTaskIds(ImportValidationContext $context): array
+    {
+        return collect($context->taskRefs)
+            ->reject(fn (array $info) => $info['blocked'])
+            ->pluck('existingTaskId')
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
     }
 
     private function taskUnchanged(Task $task, string $departmentName, ?string $assigneeUsername, array $cells): bool
@@ -1161,7 +1392,10 @@ class ImportValidator
         $targetDueDate = ImportFieldResolver::parseDate($cells['due_date'] ?? null);
         $targetStartDate = ImportFieldResolver::parseDate($cells['start_date'] ?? null);
 
-        return $task->department?->name === $departmentName
+        // SOL-0026: a title matched ignoring case but written differently
+        // renames the task at commit, so it's a change.
+        return $task->title === $cells['title']
+            && $task->department?->name === $departmentName
             && $this->normalizeUsername($task->assignee?->username) === $this->normalizeUsername($assigneeUsername)
             && (string) ($task->description ?? '') === (string) ($cells['description'] ?? '')
             && $task->priority->value === $targetPriority

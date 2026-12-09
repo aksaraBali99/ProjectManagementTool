@@ -313,3 +313,78 @@ test('the team notification rules list renders with mobile card-stacking markup 
     $response->assertSee('hidden bg-gray-50 md:table-header-group', false);
     $response->assertSee('md:table-cell', false);
 });
+
+// --- SOL-0030: scope of a personal rule -----------------------------------
+
+function managerIn(Organization $organization): User
+{
+    $manager = User::factory()->create();
+    OrgMember::create([
+        'organization_id' => $organization->id,
+        'user_id' => $manager->id,
+        'role_id' => Role::where('slug', 'management')->first()->id,
+    ]);
+
+    return $manager;
+}
+
+test('a manager can save "All tasks I can see" for an event, stored on both of its channel rows', function () {
+    $manager = managerIn($this->orgA);
+
+    $this->actingAs($manager)->put('/notification-settings/mine', [
+        'preferences' => ['comment_added' => ['in_app' => '1']],
+        'scope' => ['comment_added' => 'all', 'task_status_changed' => 'mine'],
+    ])->assertRedirect('/notification-settings');
+
+    $scopes = NotificationSetting::where('owner_id', $manager->id)->whereNull('recipients')->get()
+        ->mapWithKeys(fn ($row) => [$row->event_type->value.':'.$row->channel->value => $row->scope->value]);
+
+    expect($scopes['comment_added:in_app'])->toBe('all')
+        ->and($scopes['comment_added:email'])->toBe('all')
+        ->and($scopes['task_status_changed:in_app'])->toBe('mine')
+        ->and($scopes['task_assigned:in_app'])->toBe('mine');
+});
+
+test('a staff user who sends "all" is saved as "My tasks"', function () {
+    $this->actingAs($this->staff)->put('/notification-settings/mine', [
+        'preferences' => ['comment_added' => ['in_app' => '1']],
+        'scope' => ['comment_added' => 'all'],
+    ])->assertRedirect('/notification-settings');
+
+    expect(NotificationSetting::where('owner_id', $this->staff->id)->pluck('scope')->map->value->unique()->all())
+        ->toBe(['mine']);
+});
+
+test('an unknown scope value is rejected', function () {
+    $this->actingAs(managerIn($this->orgA))->put('/notification-settings/mine', [
+        'scope' => ['comment_added' => 'everyone'],
+    ])->assertSessionHasErrors('scope.comment_added');
+});
+
+test('the scope choice is shown to a manager and hidden from staff', function () {
+    $this->actingAs(managerIn($this->orgA))->get('/notification-settings')
+        ->assertOk()
+        ->assertSee('All tasks I can see')
+        ->assertSee('name="scope[comment_added]"', false)
+        ->assertDontSee('name="scope[task_assigned]"', false);
+
+    $this->actingAs($this->staff)->get('/notification-settings')
+        ->assertOk()
+        ->assertDontSee('All tasks I can see')
+        ->assertDontSee('name="scope[comment_added]"', false);
+});
+
+test('a save without the Scope field keeps a manager\'s "All tasks I can see"', function () {
+    $manager = managerIn($this->orgA);
+    $this->actingAs($manager)->put('/notification-settings/mine', [
+        'preferences' => ['comment_added' => ['in_app' => '1']],
+        'scope' => ['comment_added' => 'all'],
+    ]);
+
+    $this->actingAs($manager)->put('/notification-settings/mine', [
+        'preferences' => ['comment_added' => ['in_app' => '1', 'email' => '1']],
+    ])->assertRedirect('/notification-settings');
+
+    expect(NotificationSetting::where('owner_id', $manager->id)->where('event_type', 'comment_added')->pluck('scope')->map->value->unique()->all())
+        ->toBe(['all']);
+});

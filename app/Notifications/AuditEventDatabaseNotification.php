@@ -14,10 +14,18 @@ use Illuminate\Notifications\Notification;
  */
 class AuditEventDatabaseNotification extends Notification
 {
+    /** SOL-0030: who made the change, read when the event happens. */
+    public readonly ?int $actorId;
+
+    public readonly string $actorName;
+
     public function __construct(
         public readonly AuditLog $auditLog,
         public readonly string $eventLabel,
-    ) {}
+    ) {
+        $this->actorId = $auditLog->user?->id;
+        $this->actorName = $auditLog->actorName();
+    }
 
     public function via($notifiable): array
     {
@@ -36,7 +44,14 @@ class AuditEventDatabaseNotification extends Notification
             'entity_type' => $this->auditLog->entity_type,
             'entity_id' => $this->auditLog->entity_id,
             'entity_label' => $entityLabel,
-            'message' => $this->eventLabel.': '.$entityLabel.' — '.$this->auditLog->describeChanges(),
+            // SOL-0030: stored as of the event on purpose, so a later
+            // rename doesn't rewrite old notifications. actor_id lets the
+            // list show their avatar.
+            'actor_id' => $this->actorId,
+            'actor_name' => $this->actorName,
+            // SOL-0030: a comment by its task alone, then a short preview of
+            // it (AuditLog::notificationLabel()/notificationSummary()).
+            'message' => $this->eventLabel.' by '.$this->actorName.': '.$this->auditLog->notificationLabel().' — '.$this->auditLog->notificationSummary(),
             'link' => $this->auditLog->linkUrl(),
         ];
     }

@@ -34,6 +34,37 @@
         </table>
     </div>
 
+    {{-- SOL-0026: the tasks this import created or touched, with the codes
+         they have (a created task's is new; an updated one keeps its own).
+         Created first. Up to the import's own row limit, no pagination. --}}
+    @if ($tasks->isNotEmpty())
+        <h2 class="mt-6 text-[12px] font-semibold uppercase tracking-[0.05em] text-gray-500">Tasks ({{ $tasks->count() }})</h2>
+        <div class="mt-2 overflow-x-auto rounded-lg border border-gray-200">
+            <table class="w-full divide-y divide-gray-200">
+                <thead class="bg-gray-50">
+                    <tr>
+                        <th class="px-3 py-2 text-left text-[10px] font-medium uppercase tracking-[0.06em] text-gray-500">Code</th>
+                        <th class="px-3 py-2 text-left text-[10px] font-medium uppercase tracking-[0.06em] text-gray-500">Title</th>
+                        <th class="px-3 py-2 text-left text-[10px] font-medium uppercase tracking-[0.06em] text-gray-500">Project</th>
+                        <th class="px-3 py-2 text-left text-[10px] font-medium uppercase tracking-[0.06em] text-gray-500">Result</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100 bg-white">
+                    @foreach ($tasks as $task)
+                        <tr class="import-summary-task">
+                            <td class="whitespace-nowrap px-3 py-2 text-[12px] tabular-nums text-gray-600">{{ $task->code ?? '—' }}</td>
+                            <td class="px-3 py-2 text-[12px]">
+                                <a href="{{ route('tasks.edit', $task) }}" class="text-[#1F2937] hover:underline">{{ $task->title }}</a>
+                            </td>
+                            <td class="px-3 py-2 text-[11px] text-gray-600">{{ $task->project?->name }}</td>
+                            <td class="px-3 py-2 text-[11px] text-gray-600">{{ ucfirst($task->import_result) }}</td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    @endif
+
     @if (! empty($summary->temporaryPasswords))
         <div class="mt-4 rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] p-3">
             <p class="text-[11px] font-medium text-[#B91C1C]">

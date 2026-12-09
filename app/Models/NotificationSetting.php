@@ -4,11 +4,12 @@ namespace App\Models;
 
 use App\Enums\NotificationChannel;
 use App\Enums\NotificationEventType;
+use App\Enums\NotificationScope;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-#[Fillable(['owner_id', 'event_type', 'channel', 'recipients', 'is_active'])]
+#[Fillable(['owner_id', 'event_type', 'channel', 'scope', 'recipients', 'is_active'])]
 class NotificationSetting extends Model
 {
     protected function casts(): array
@@ -16,6 +17,7 @@ class NotificationSetting extends Model
         return [
             'event_type' => NotificationEventType::class,
             'channel' => NotificationChannel::class,
+            'scope' => NotificationScope::class,
             'recipients' => 'array',
             'is_active' => 'boolean',
         ];

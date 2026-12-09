@@ -3,6 +3,7 @@
 namespace App\Notifications;
 
 use App\Models\Task;
+use App\Models\User;
 use Illuminate\Notifications\Notification;
 
 /**
@@ -15,7 +16,18 @@ use Illuminate\Notifications\Notification;
  */
 class MentionedInCommentNotification extends Notification
 {
-    public function __construct(public readonly Task $task) {}
+    /**
+     * $actor is whoever mentioned them. SOL-0030: their name is stored as
+     * of now on purpose, so a later rename doesn't rewrite old
+     * notifications. $preview is the comment's short preview
+     * (AuditLog::commentPreview()): a mentioned user gets this instead of
+     * "Comment added", so it carries the comment's text too.
+     */
+    public function __construct(
+        public readonly Task $task,
+        public readonly ?User $actor,
+        public readonly string $preview,
+    ) {}
 
     public function via($notifiable): array
     {
@@ -24,12 +36,18 @@ class MentionedInCommentNotification extends Notification
 
     public function toDatabase($notifiable): array
     {
+        $actorName = $this->actor?->name ?? 'Someone';
+
         return [
             'task_id' => $this->task->id,
+            'actor_id' => $this->actor?->id,
+            'actor_name' => $actorName,
             // task #118 phase 4: the code outside the quotes, the title in
-            // them: 'You are mentioned in task BGS-0012 "Fix invoice PDF
-            // layout".' ($task->code loads the company if needed.)
-            'message' => 'You are mentioned in task '.($this->task->code === null ? '' : $this->task->code.' ').'"'.$this->task->title.'".',
+            // them; SOL-0030: then the comment's preview. 'Budi Santoso
+            // mentioned you in task BGS-0012 "Fix invoice PDF layout":
+            // Please check the totals...' ($task->code loads the company
+            // if needed.)
+            'message' => $actorName.' mentioned you in task '.($this->task->code === null ? '' : $this->task->code.' ').'"'.$this->task->title.'": '.$this->preview,
             'link' => route('tasks.edit', $this->task->id),
         ];
     }
