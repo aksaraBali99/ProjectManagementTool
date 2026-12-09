@@ -20,13 +20,16 @@
 // trackpad pinch (wheel + ctrlKey; Safari's own gesture events on a Mac),
 // +/=, - and 0, a double-click or touch double-tap (fit <-> 200% at that
 // point), and a two-finger pinch. When zoomed, dragging pans; the pan is
-// clamped so the image can't leave a gap at an edge it overflows.
+// clamped so the image can't leave a gap at an edge it overflows. Drags and
+// pinches are tracked on the whole overlay (not just the image), so a
+// pinch that starts on the backdrop zooms the image, never the page.
 const ZOOM_STEP = 1.25;
 const MAX_ZOOM = 5;
 const DOUBLE_ZOOM = 2;
 const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_PX = 30;
 const DRAG_THRESHOLD_PX = 4;
+const ANNOUNCE_DELAY_MS = 500;
 
 let active = null;
 
@@ -84,14 +87,17 @@ export function openLightbox({ type, src, alt }) {
     let ignoreDblclickUntil = 0;
     let safariGesture = null;
     let pressedOnBackdrop = false;
+    let announceTimer = null;
 
     let toolbar = null;
     let zoomOutBtn = null;
     let zoomInBtn = null;
     let fitBtn = null;
     let zoomLevel = null;
+    let announcer = null;
 
     if (isImage) {
+        overlay.classList.add('lightbox-overlay-image');
         toolbar = document.createElement('div');
         toolbar.className = 'lightbox-toolbar';
         toolbar.setAttribute('role', 'toolbar');
@@ -100,12 +106,19 @@ export function openLightbox({ type, src, alt }) {
         zoomOutBtn = toolButton('Zoom out', '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="8" x2="13" y2="8"/></svg>');
         zoomLevel = document.createElement('span');
         zoomLevel.className = 'lightbox-zoom-level';
-        zoomLevel.setAttribute('aria-live', 'polite');
+        // Screen readers hear the zoom from `announcer` below, once the
+        // zoom has settled, not this label, which changes on every wheel
+        // tick and pinch frame.
+        zoomLevel.setAttribute('aria-hidden', 'true');
+        announcer = document.createElement('span');
+        announcer.className = 'sr-only';
+        announcer.setAttribute('role', 'status');
+        announcer.setAttribute('aria-live', 'polite');
         zoomInBtn = toolButton('Zoom in', '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="8" x2="13" y2="8"/><line x1="8" y1="3" x2="8" y2="13"/></svg>');
         fitBtn = toolButton('Fit to screen', 'Fit');
         fitBtn.classList.add('lightbox-tool-text');
 
-        toolbar.append(zoomOutBtn, zoomLevel, zoomInBtn, fitBtn);
+        toolbar.append(zoomOutBtn, zoomLevel, zoomInBtn, fitBtn, announcer);
         overlay.append(content, toolbar, closeBtn);
     } else {
         overlay.append(content, closeBtn);
@@ -174,10 +187,23 @@ export function openLightbox({ type, src, alt }) {
             ? ''
             : 'translate(' + tx + 'px, ' + ty + 'px) scale(' + scale + ')';
 
-        zoomLevel.textContent = Math.round(scale * 100) + '%';
-        zoomOutBtn.disabled = scale <= 1;
-        fitBtn.disabled = scale <= 1;
-        zoomInBtn.disabled = scale >= maxScale();
+        const label = Math.round(scale * 100) + '%';
+        zoomLevel.textContent = label;
+        clearTimeout(announceTimer);
+        announceTimer = setTimeout(function () {
+            announcer.textContent = 'Zoom ' + label;
+        }, ANNOUNCE_DELAY_MS);
+
+        const atFit = scale <= 1;
+        const atMax = scale >= maxScale();
+        // A button that's about to be disabled would drop keyboard focus to
+        // the page behind the dialog: hand it to the one going the other way.
+        const focused = document.activeElement;
+        if (atFit && (focused === zoomOutBtn || focused === fitBtn)) zoomInBtn.focus();
+        if (atMax && focused === zoomInBtn) zoomOutBtn.focus();
+        zoomOutBtn.disabled = atFit;
+        fitBtn.disabled = atFit;
+        zoomInBtn.disabled = atMax;
     }
 
     // The image point (in fitted px, from the image's centre) under the
@@ -212,9 +238,18 @@ export function openLightbox({ type, src, alt }) {
         zoomAround(newScale, point, x, y, animate, box);
     }
 
+    // A button or key step, around the middle of the screen (what the
+    // user is looking at), not the image's own centre. A step that lands
+    // within half a step of fit or the maximum goes all the way, so zooming
+    // out from 500% never stops at an odd 105%.
     function zoomStep(factor) {
-        const box = fitBox();
-        zoomTo(scale * factor, box.cx + tx, box.cy + ty, true);
+        const rect = overlay.getBoundingClientRect();
+        const halfStep = Math.sqrt(ZOOM_STEP);
+        const max = maxScale();
+        let next = scale * factor;
+        if (factor < 1 && next < halfStep) next = 1;
+        if (factor > 1 && next > max / halfStep) next = max;
+        zoomTo(next, rect.left + overlay.clientWidth / 2, rect.top + overlay.clientHeight / 2, true);
     }
 
     function fit(animate) {
@@ -282,15 +317,26 @@ export function openLightbox({ type, src, alt }) {
         }
     }
 
+    // On the whole overlay: the toolbar and close button are left to their
+    // own clicks; anything else (the image or the backdrop) can start a
+    // pan or a pinch. For a press that starts on the backdrop, the click
+    // that follows still closes the viewer, unless it panned or pinched.
     function onPointerDown(event) {
+        if (event.target.closest('.lightbox-toolbar, .lightbox-close')) {
+            pressedOnBackdrop = false;
+            return;
+        }
+        if (pointers.size === 0) {
+            pressedOnBackdrop = event.target === overlay;
+            moved = false;
+        }
         if (event.pointerType === 'mouse' && event.button !== 0) return;
         event.preventDefault();
 
         // Captured, so a pan keeps following the pointer once it leaves
         // the image, and its pointerup still lands here.
-        content.setPointerCapture(event.pointerId);
+        overlay.setPointerCapture(event.pointerId);
         pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-        if (pointers.size === 1) moved = false;
         startGesture();
     }
 
@@ -331,9 +377,12 @@ export function openLightbox({ type, src, alt }) {
         render(false);
     }
 
+    // Also runs for pointercancel and lostpointercapture (for example, a
+    // ctrl-click's context menu takes the pointerup), so a pointer that's
+    // never released can't keep panning.
     function onPointerUp(event) {
         if (! pointers.has(event.pointerId)) return;
-        if (content.hasPointerCapture(event.pointerId)) content.releasePointerCapture(event.pointerId);
+        if (overlay.hasPointerCapture(event.pointerId)) overlay.releasePointerCapture(event.pointerId);
         pointers.delete(event.pointerId);
 
         if (pointers.size > 0) {
@@ -364,6 +413,8 @@ export function openLightbox({ type, src, alt }) {
     }
 
     function onDblclick(event) {
+        // Two quick clicks on a toolbar button are two steps, not this.
+        if (event.target.closest('.lightbox-toolbar, .lightbox-close')) return;
         event.preventDefault();
         if (Date.now() < ignoreDblclickUntil) return;
         toggleZoomAt(event.clientX, event.clientY);
@@ -394,7 +445,9 @@ export function openLightbox({ type, src, alt }) {
         render(false);
     }
 
+    // The fitted size, and so the maximum zoom, change with the window.
     function onResize() {
+        scale = Math.min(scale, maxScale());
         clampPan(fitBox());
         render(false);
     }
@@ -411,15 +464,16 @@ export function openLightbox({ type, src, alt }) {
         fit(true);
     }
 
-    // Only a press that starts AND ends on the backdrop closes: a pan that
-    // starts on the image and is let go over the backdrop sends its click
-    // to the overlay, and must not close the viewer.
+    // Only a press that starts on the backdrop and doesn't pan or pinch
+    // closes: a pan from the image let go over the backdrop sends its click
+    // to the overlay, and must not close the viewer. For a video (no
+    // pointer handlers) every press is a plain click.
     function onOverlayPointerDown(event) {
-        pressedOnBackdrop = event.target === overlay;
+        if (! isImage) pressedOnBackdrop = event.target === overlay;
     }
 
     function onOverlayClick(event) {
-        if (event.target === overlay && pressedOnBackdrop) close();
+        if (event.target === overlay && pressedOnBackdrop && ! moved) close();
         pressedOnBackdrop = false;
     }
 
@@ -436,17 +490,19 @@ export function openLightbox({ type, src, alt }) {
         closeBtn.removeEventListener('click', close);
 
         if (isImage) {
-            content.removeEventListener('pointerdown', onPointerDown);
-            content.removeEventListener('pointermove', onPointerMove);
-            content.removeEventListener('pointerup', onPointerUp);
-            content.removeEventListener('pointercancel', onPointerUp);
-            content.removeEventListener('dblclick', onDblclick);
+            clearTimeout(announceTimer);
+            overlay.removeEventListener('pointerdown', onPointerDown);
+            overlay.removeEventListener('pointermove', onPointerMove);
+            overlay.removeEventListener('pointerup', onPointerUp);
+            overlay.removeEventListener('pointercancel', onPointerUp);
+            overlay.removeEventListener('lostpointercapture', onPointerUp);
+            overlay.removeEventListener('dblclick', onDblclick);
             content.removeEventListener('load', onImageLoad);
             zoomInBtn.removeEventListener('click', onZoomInClick);
             zoomOutBtn.removeEventListener('click', onZoomOutClick);
             fitBtn.removeEventListener('click', onFitClick);
             pointers.forEach(function (point, pointerId) {
-                if (content.hasPointerCapture(pointerId)) content.releasePointerCapture(pointerId);
+                if (overlay.hasPointerCapture(pointerId)) overlay.releasePointerCapture(pointerId);
             });
             pointers.clear();
         }
@@ -478,11 +534,12 @@ export function openLightbox({ type, src, alt }) {
     if (isImage) {
         window.addEventListener('resize', onResize);
         overlay.addEventListener('wheel', onWheel, { passive: false });
-        content.addEventListener('pointerdown', onPointerDown);
-        content.addEventListener('pointermove', onPointerMove);
-        content.addEventListener('pointerup', onPointerUp);
-        content.addEventListener('pointercancel', onPointerUp);
-        content.addEventListener('dblclick', onDblclick);
+        overlay.addEventListener('pointerdown', onPointerDown);
+        overlay.addEventListener('pointermove', onPointerMove);
+        overlay.addEventListener('pointerup', onPointerUp);
+        overlay.addEventListener('pointercancel', onPointerUp);
+        overlay.addEventListener('lostpointercapture', onPointerUp);
+        overlay.addEventListener('dblclick', onDblclick);
         zoomInBtn.addEventListener('click', onZoomInClick);
         zoomOutBtn.addEventListener('click', onZoomOutClick);
         fitBtn.addEventListener('click', onFitClick);

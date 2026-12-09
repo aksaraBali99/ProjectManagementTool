@@ -988,6 +988,12 @@
     cursor: grabbing;
 }
 
+/* The image viewer tracks drags and pinches on the whole overlay, so a
+   pinch that starts on the backdrop zooms the image, not the page. */
+.lightbox-overlay-image {
+    touch-action: none;
+}
+
 /* Buttons, keys and double-click animate; wheel, pinch and drag follow
    the input directly. No animation with reduced motion. */
 @media (prefers-reduced-motion: no-preference) {
