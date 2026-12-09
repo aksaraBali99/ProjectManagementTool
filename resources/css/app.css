@@ -960,16 +960,40 @@
     justify-content: center;
     padding: 32px;
     background: rgb(17 24 39 / 0.75);
-    cursor: zoom-out;
+    /* A backdrop click closes the viewer; zoom lives on the image itself
+       (SOL-0034), so the backdrop shows a plain cursor. */
+    cursor: default;
 }
 
+/* Fit (the cap below) is 100%; zoom and pan are a transform set by
+   lightbox.js (SOL-0034). touch-action: none hands touch pinch and drag
+   to the viewer instead of the page. */
 .lightbox-image {
     display: block;
     max-width: 90vw;
     max-height: 90vh;
     border-radius: var(--radius-lg);
     box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
-    cursor: default;
+    cursor: zoom-in;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.lightbox-image.is-zoomed {
+    cursor: grab;
+}
+
+.lightbox-image.is-zoomed.is-panning {
+    cursor: grabbing;
+}
+
+/* Buttons, keys and double-click animate; wheel, pinch and drag follow
+   the input directly. No animation with reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+    .lightbox-image.is-animating {
+        transition: transform 150ms ease-out;
+    }
 }
 
 /* Expanded video playback (task #4, video resize + lightbox) — same cap as
@@ -995,14 +1019,71 @@
     width: 36px;
     height: 36px;
     border-radius: var(--radius-md);
-    background: rgb(255 255 255 / 0.12);
+    /* Dark, not white-tinted: a zoomed image fills the screen behind the
+       close button and the zoom toolbar, and a light image would hide a
+       translucent white one (SOL-0034). */
+    background: rgb(17 24 39 / 0.72);
     color: #fff;
     cursor: pointer;
     transition: background-color 120ms ease;
 }
 
 .lightbox-close:hover {
-    background: rgb(255 255 255 / 0.22);
+    background: rgb(17 24 39 / 0.9);
+}
+
+/* Zoom toolbar (SOL-0034), just left of the close button, same look. */
+.lightbox-toolbar {
+    position: fixed;
+    top: 20px;
+    right: 64px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: var(--radius-md);
+    background: rgb(17 24 39 / 0.72);
+    color: #fff;
+}
+
+.lightbox-tool {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-md);
+    color: #fff;
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+
+.lightbox-tool:hover:not(:disabled) {
+    background: rgb(255 255 255 / 0.16);
+}
+
+.lightbox-tool:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.lightbox-tool-text {
+    width: auto;
+    padding: 0 10px;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.lightbox-tool:focus-visible,
+.lightbox-close:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: -2px;
+}
+
+.lightbox-zoom-level {
+    min-width: 48px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
 }
 
 /* :emoji: suggestions reuse the @mention dropdown (.rte-mentions /
